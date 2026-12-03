@@ -383,7 +383,7 @@ def _install_agentfs_evidence_grant():
 
 
 def _install_anthropic_shim():
-    """Interpreter-startup entry: mandatory in native and OAuth-bridged Swival children.
+    """Interpreter-startup entry: mandatory in OAuth-bridged Swival children.
 
     Tool/reviewer children inherit PYTHONPATH but may use a different Python;
     an interpreter without Swival installs nothing and stays silent.
