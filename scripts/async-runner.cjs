@@ -9,11 +9,16 @@ const { claimScratch, cleanupScratch, claimArtifacts, atomicWrite, transferEvide
 // Internal option only. Legacy [artifactDir, ...swivalArgs] remains supported.
 const argv = process.argv.slice(2);
 const scratchPath = argv[0] === "--scratch-dir" ? (argv.shift(), argv.shift()) : undefined;
+const external = argv[0] === "--agentfs-executable";
+const executable = external ? (argv.shift(), argv.shift()) : "swival";
 const [artifactDir, ...swivalArgs] = argv;
 let scratch;
 let artifacts;
 try {
 	if (!artifactDir) throw new Error("missing artifact directory");
+	if (external && (!scratchPath || !executable || !path.isAbsolute(executable) || swivalArgs[0] !== "run")) {
+		throw new Error("invalid AgentFS launch plan");
+	}
 	artifacts = claimArtifacts(artifactDir);
 	if (scratchPath !== undefined) scratch = claimScratch(scratchPath);
 } catch {
@@ -60,7 +65,7 @@ if (!hasArgvTask) {
 
 let child;
 try {
-	child = spawn("swival", swivalArgs, { stdio: [stdinFd, "inherit", "inherit"] });
+	child = spawn(executable, swivalArgs, { stdio: [stdinFd, "inherit", "inherit"] });
 } catch (error) {
 	finish(null, error);
 } finally {

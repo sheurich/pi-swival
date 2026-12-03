@@ -22,6 +22,7 @@ import {
 	resolveLinkedWorktreeCommonGitDir,
 	resolveSwivalChildEnv,
 	resolveSwivalReviewEnv,
+	resolveSwivalSandboxConfig,
 	routeFromArgs,
 } from "./child-env.js";
 import {
@@ -418,7 +419,7 @@ export function buildSwivalArgs(
  * Build the complete launch plan for one Swival run: argv (with the task
  * appended after `--` whenever a sandbox re-exec is possible), transport,
  * bridged child environment, and the resolved route/sandbox state spawners
- * and observers need, derived once from the same emitted arguments.
+ * and observers need, derived from the emitted arguments and configuration.
  */
 export function planSwivalLaunch(
 	agent: SwivalAgentConfig,
@@ -431,7 +432,7 @@ export function planSwivalLaunch(
 	const baseEnv = options.baseEnv ?? process.env;
 	const homeDir = options.homeDir ?? os.homedir();
 	const args = buildSwivalArgs(agent, reportPath, runCwd, overrides);
-	const sandboxMode = lastCliOptionValue(args, "--sandbox");
+	const sandbox = resolveSwivalSandboxConfig(args, baseEnv, homeDir, runCwd);
 	const reexecPossible = isReexecSandboxRequested(args);
 	const route = routeFromArgs(args, runCwd);
 	const payload = plainTextTask(task);
@@ -449,7 +450,7 @@ export function planSwivalLaunch(
 		...(env ? { env } : {}),
 		route: { provider: route.provider, profile: route.profile, model: lastCliOptionValue(args, "--model"),
 			baseUrl: route.baseUrl, externalReviewer: route.externalReviewer },
-		sandbox: { mode: sandboxMode, agentFsRequested: sandboxMode === "agentfs", nonoRequested: sandboxMode === "nono", reexecPossible },
+		sandbox: { ...sandbox, agentFsRequested: sandbox.mode === "agentfs", nonoRequested: sandbox.mode === "nono", reexecPossible },
 		effectiveProviderTimeout: resolveEffectiveProviderTimeout({ agent, overrides, args, runCwd, homeDir, env: baseEnv }),
 		...(configuredMaxTurns !== undefined ? { effectiveMaxTurns: configuredMaxTurns } : {}),
 		...(overrides.timeoutMs !== undefined ? { timeoutMs: overrides.timeoutMs } : {}),

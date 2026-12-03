@@ -95,7 +95,7 @@ describe("immutable standalone setup", () => {
 		expect(setup).toContain("--only-binary :all:");
 		expect(setup).toContain("--require-hashes requirements.txt");
 		expect(setup).toContain('sys.version_info[:2] == (3, 13)');
-		expect(setup).toContain('importlib.metadata.version("swival") == "1.9.3"');
+		expect(setup).toContain('importlib.metadata.version("swival") == "1.9.8"');
 		expect(setup).toContain('[[ -L .venv ]]');
 	});
 

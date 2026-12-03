@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { ANTHROPIC_OAUTH_SHIM_DIR } from "../extensions/contracts.js";
-import { resolveSwivalEvidenceEnv } from "../extensions/child-env.js";
+import { resolveSwivalEvidenceEnv, resolveSwivalSandboxConfig } from "../extensions/child-env.js";
 
 it.each([
 	{ args: ["--sandbox", "agentfs"], project: "", global: "", granted: true },
@@ -57,7 +57,8 @@ it.each([
 		}
 		const env = { XDG_CONFIG_HOME: xdg, PYTHONPATH: ["/other", ANTHROPIC_OAUTH_SHIM_DIR].join(path.delimiter) };
 		const evidence = path.join(root, "evidence");
-		const result = resolveSwivalEvidenceEnv(["--base-dir", "base", ...args], evidence, env, root, cwd);
+		const sandbox = resolveSwivalSandboxConfig(["--base-dir", "base", ...args], env, root, cwd);
+		const result = resolveSwivalEvidenceEnv(sandbox, evidence, env);
 		expect(result).toEqual(granted ? { ...env, PI_SWIVAL_EVIDENCE_DIR: evidence, PYTHONDONTWRITEBYTECODE: "1",
 			PYTHONPATH: [ANTHROPIC_OAUTH_SHIM_DIR, "/other"].join(path.delimiter) } : undefined);
 		expect(env).not.toHaveProperty("PI_SWIVAL_EVIDENCE_DIR");

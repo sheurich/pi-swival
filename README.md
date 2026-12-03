@@ -22,11 +22,13 @@ Pi loads `extensions/`, `skills/`, and `prompts/` from `package.json`. Bundled a
 
 ## Prerequisites
 
-Install the `swival` CLI (tested against Swival 1.9.3, LiteLLM 1.106.6, and Python 3.13):
+Install the `swival` CLI (tested with Swival 1.9.8, LiteLLM 1.111.1, and Python 3.13):
 
 ```bash
 uv tool install swival
 ```
+
+For `sandbox: agentfs` or native audits, install AgentFS separately. Swival 1.9.7 removed its AgentFS CLI mode; pi-swival launches the boundary itself on Swival 1.9.8. See [AgentFS setup and limits](skills/swival/references/agentfs.md).
 
 Configure model routing in `~/.config/swival/config.toml`. Swival reaches Bedrock, Vertex AI, Anthropic, OpenRouter, ChatGPT, and local OpenAI-compatible servers directly without an external proxy. See [skills/swival/references/setup.md](skills/swival/references/setup.md) for provider setup.
 

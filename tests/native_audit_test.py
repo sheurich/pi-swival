@@ -105,7 +105,7 @@ class NativeEntryTests(unittest.TestCase):
         argv = [
             "swival", "--base-dir", str(self.repo), "--sandbox", "builtin",
             "--network", "provider-only", "--commands", "none", "--files", "some",
-            "--oneshot-commands", "--no-sandbox-auto-session", "--no-instructions",
+            "--oneshot-commands", "--no-instructions",
             "--no-skills", "--no-metaskills", "--no-mcp", "--no-a2a", "--no-subagents",
             "--no-lifecycle", "--no-history", "--no-continue", "--no-memory",
             "--no-web-search", "--no-model-routing", "--no-decisions",
@@ -208,7 +208,8 @@ class NativeEntryTests(unittest.TestCase):
                     self.assertTrue(result.startswith("error:"), name)
 
     def test_chatgpt_not_found_never_replaces_model(self):
-        self.assertGreater(len(set(agent._list_server_models("chatgpt", None, None))), 1)
+        bridge.install_native_route_guards()
+        self.assertEqual(agent._list_server_models("chatgpt", None, None), [])
         failure = litellm.NotFoundError("synthetic missing model", llm_provider="chatgpt",
             model="gpt-offline")
         with patch.object(litellm, "completion", side_effect=failure) as completion:
@@ -1004,7 +1005,7 @@ class NativeEntryTests(unittest.TestCase):
             bridge._hook_adjudicate_one(SimpleNamespace())
         self.assertEqual(output.getvalue().count(bridge.ADJUDICATION_ERROR_SENTINEL), 4)
 
-    def test_launcher_hooks_swival_audit_lazily_without_eager_imports(self):
+    def test_launcher_guards_route_before_cli_and_hooks_audit_lazily(self):
         cli = self.root / "probe-cli"
         cli.write_text(
             "import json, sys\n"
@@ -1017,8 +1018,9 @@ class NativeEntryTests(unittest.TestCase):
             capture_output=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stderr.decode())
         probe = json.loads(result.stdout.decode())
+        self.assertIn("swival.agent", probe.pop("eager"))
         self.assertEqual(probe, {"argv": ["--base-dir", str(self.repo), "--", "/audit --all"],
-            "eager": [], "path0": str(self.root), "hooked": True})
+            "path0": str(self.root), "hooked": True})
 
     def test_required_shim_attests_hooks_and_keeps_pricing_backfill_optional(self):
         from litellm.llms.anthropic.common_utils import AnthropicModelInfo
@@ -1142,47 +1144,18 @@ class NativeEntryTests(unittest.TestCase):
         spec.loader.exec_module(module)
         return module
 
-    def test_agentfs_evidence_grant_preserves_swival_tool_roots(self):
-        from swival import sandbox_agentfs
-        original = sandbox_agentfs.build_agentfs_argv
-        swival_argv = ["swival", "--add-dir", str(self.repo), "--", "task --allow evidence"]
-        add_dirs = [str(self.repo)]
-        kwargs = dict(agentfs_bin="agentfs", base_dir=str(self.repo), add_dirs=add_dirs,
-                      session="evidence-test", swival_argv=swival_argv)
-        before = original(**kwargs)
-        original_import = __import__
-
-        def without_provider_hooks(name, *args, **kwargs):
-            if name.startswith("litellm"):
-                raise AssertionError("Evidence-only startup must not load provider hooks")
-            return original_import(name, *args, **kwargs)
-
-        with patch.object(sandbox_agentfs, "build_agentfs_argv", original), \
-             patch.dict(os.environ, {"PI_SWIVAL_EVIDENCE_DIR": str(self.evidence / ".." / "evidence")}):
-            spec = importlib.util.spec_from_file_location("evidence_shim", WORKTREE / "scripts/anthropic_oauth_shim/sitecustomize.py")
-            module = importlib.util.module_from_spec(spec)
-            with patch("builtins.__import__", side_effect=without_provider_hooks):
-                spec.loader.exec_module(module)
-            wrapped = sandbox_agentfs.build_agentfs_argv
-            module._install_agentfs_evidence_grant()
-            self.assertIs(sandbox_agentfs.build_agentfs_argv, wrapped)
-            result = wrapped(**kwargs)
-            boundary = before.index("--")
-            self.assertEqual(result, before[:boundary] + ["--allow", str(self.evidence.resolve())] + before[boundary:])
-            self.assertEqual(result[result.index("--") + 1:], swival_argv)
-            self.assertEqual(add_dirs, [str(self.repo)])
-            already_allowed = wrapped(**{**kwargs, "add_dirs": [str(self.evidence)]})
-            self.assertEqual(already_allowed, original(**{**kwargs, "add_dirs": [str(self.evidence)]}))
-        link = self.root / "evidence-link"
-        link.symlink_to(self.evidence, target_is_directory=True)
-        for invalid in (str(self.root / "missing"), str(link)):
-            with patch.dict(os.environ, {"PI_SWIVAL_EVIDENCE_DIR": invalid}), \
-                 self.assertRaisesRegex(SystemExit, "PI_SWIVAL_SHIM_INSTALL_FAILED"):
-                self.cloud_shim()
-        with patch.dict(os.environ, {"PI_SWIVAL_EVIDENCE_DIR": str(self.evidence)}), \
-             patch.object(sandbox_agentfs, "build_agentfs_argv", None), \
-             self.assertRaisesRegex(SystemExit, "PI_SWIVAL_SHIM_INSTALL_FAILED"):
-            self.cloud_shim()
+    def test_native_route_guards_preserve_model_and_effort(self):
+        with patch.object(agent, "_list_server_models", return_value=["replacement"]), \
+             patch.object(agent, "_ease_rejected_request", return_value="lowered"):
+            bridge.install_native_route_guards()
+            self.assertEqual(agent._list_server_models("openrouter", None, None), [])
+            request = {"model": "chatgpt/concrete", "reasoning_effort": "xhigh"}
+            self.assertEqual(agent._ease_rejected_request(request), "")
+            self.assertEqual(request, {"model": "chatgpt/concrete", "reasoning_effort": "xhigh"})
+        for name in ("_list_server_models", "_ease_rejected_request"):
+            with patch.object(agent, name, None), self.assertRaisesRegex(
+                    bridge.NativeAuditError, "MODEL_REPLACEMENT_UNCONTROLLABLE"):
+                bridge.install_native_route_guards()
 
     def test_cloud_signed_and_bearer_transports_without_files_or_sockets(self):
         self.cloud_shim()
@@ -1395,7 +1368,7 @@ class NativeEntryTests(unittest.TestCase):
         argv = [
             "swival", "--base-dir", str(self.repo), "--sandbox", "builtin",
             "--network", "provider-only", "--commands", "none", "--files", "some",
-            "--oneshot-commands", "--no-sandbox-auto-session", "--no-instructions",
+            "--oneshot-commands", "--no-instructions",
             "--no-skills", "--no-metaskills", "--no-mcp", "--no-a2a", "--no-subagents",
             "--no-lifecycle", "--no-history", "--no-continue", "--no-memory",
             "--no-web-search", "--no-model-routing", "--no-decisions",
@@ -1594,14 +1567,14 @@ with patch.object(socket.socket, "connect", side_effect=AssertionError("no netwo
         from litellm.llms.anthropic.chat.transformation import AnthropicConfig
         litellm.model_cost.pop("claude-mythos-5-2", None)
         self.addCleanup(litellm.model_cost.pop, "claude-mythos-5-2", None)
-        self.assertFalse(AnthropicConfig.model_supports_effort_param("claude-mythos-5-2", "anthropic"))
+        self.assertTrue(AnthropicConfig.model_supports_effort_param("claude-mythos-5-2", "anthropic"))
         with patch.object(litellm, "completion", side_effect=fake_completion):
             shim_spec.loader.exec_module(shim_mod)
             litellm.completion(
                 model="anthropic/claude-mythos-5-2",
                 api_key="sk-ant-oat01-synthetic",
                 messages=[{"role": "system", "content": "Audit instructions"}],
-                extra_headers={"User-Agent": "swival/1.9.3"},
+                extra_headers={"User-Agent": "swival/1.9.8"},
             )
         self.assertEqual(captured["extra_headers"]["User-Agent"], "claude-cli/2.1.290")
         self.assertEqual(captured["extra_headers"]["x-app"], "cli")

@@ -106,7 +106,7 @@ export function validateNativeAuditParams(params: Record<string, unknown>): Nati
 export function buildNativeAuditArgs(snapshot: string, route: Record<string, any>, audit: NativeAuditOptions): string[] {
 	const args = ["--base-dir", snapshot, "--sandbox", "builtin", "--network", "provider-only",
 		"--commands", "none", "--files", "some", "--oneshot-commands",
-		"--no-sandbox-auto-session", "--no-instructions", "--no-skills", "--no-metaskills", "--no-mcp",
+		"--no-instructions", "--no-skills", "--no-metaskills", "--no-mcp",
 		"--no-a2a", "--no-subagents", "--no-lifecycle", "--no-history", "--no-continue", "--no-memory",
 		"--no-web-search", "--no-model-routing", "--no-decisions",
 		"--provider", route.provider, "--model", route.model, "--report", path.join(snapshot, "native-cli-report.json")];
@@ -564,7 +564,7 @@ export async function prepareNativeAudit(
 	const closed = new Promise<void>((resolve) => proc.once("close", () => resolve()));
 	const consumeLine = (line: string, index: number) => {
 		const text = line.trim();
-		// LiteLLM 1.106.6 prints this fixed header before its device-code challenge.
+		// LiteLLM 1.111.1 prints this fixed header before its device-code challenge.
 		if (text === "Sign in with ChatGPT using device code:") {
 			cancel("Native ChatGPT login is required. Authenticate with upstream Swival outside Pi, then rerun the audit.");
 		}

@@ -32,7 +32,7 @@ it("refuses spawn when aborted inside the last asynchronous runtime-path check",
 	const home = path.join(root, "home"); fs.mkdirSync(home);
 	const runtime = { ...captureNativeRuntime(), python, cli, agentfs, nono, environment: { HOME: home },
 		searchPath: ["/usr/bin", "/bin"].join(path.delimiter) };
-	const route = { version: 2, runtime: { swival: "1.9.3", litellm: "1.106.6" }, provider: "openrouter",
+	const route = { version: 2, runtime: { swival: "1.9.8", litellm: "1.111.1" }, provider: "openrouter",
 		model: "example/concrete", endpoint: null, profile: null, reasoningEffort: null, options: {},
 		selection: { profileSource: null, explicitFields: [] }, reportIdentity: { provider: "openrouter", model: "example/concrete" },
 		scope: { mandatory_files: ["code.py"] } };
@@ -90,7 +90,7 @@ it.each((["bedrock", "geap"] as const).flatMap((provider) =>
 		fs.writeFileSync(path.join(stateRoot, "entry"), "# inert\n");
 		const runtime = { ...captureNativeRuntime(), python, cli, agentfs, nono, environment: { HOME: home },
 			searchPath: [bin, "/usr/bin", "/bin"].join(path.delimiter) };
-		const route = { version: 2, runtime: { swival: "1.9.3", litellm: "1.106.6" }, provider, model: "concrete-model",
+		const route = { version: 2, runtime: { swival: "1.9.8", litellm: "1.111.1" }, provider, model: "concrete-model",
 			endpoint: provider === "bedrock" ? "us-east-2" : null, profile: null, reasoningEffort: null, options: {},
 			selection: { profileSource: null, explicitFields: [] }, reportIdentity: { provider, model: "concrete-model" },
 			...(provider === "geap" ? { project: "synthetic-project", location: "global" } : {}) };

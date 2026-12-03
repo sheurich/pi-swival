@@ -10,7 +10,7 @@ Run one structured Swival `/audit` pass on an isolated committed snapshot from P
 ## Preconditions
 
 - Start Pi at the target Git repository root (`cwd` overrides are rejected; open a session in another checkout to audit it).
-- Compatibility manifest: Swival `1.9.3`, LiteLLM `1.106.6`, Python `>=3.13`, AgentFS `>=0.6.4`, and an installed `nono` profile (validated on macOS; Linux remains unverified).
+- Compatibility manifest: Swival `1.9.8`, LiteLLM `1.111.1`, Python `>=3.13`, AgentFS `>=0.6.4`, and an installed `nono` profile (validated on macOS; Linux remains unverified).
 - Confirm operator scope and provider routing before sending repository code to an external model.
 
 ## Dispatch
