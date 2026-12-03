@@ -13,7 +13,7 @@ with patch.object(socket, "socket", side_effect=forbidden), \
      patch.object(socket, "getaddrinfo", side_effect=forbidden), \
      patch.object(subprocess, "Popen", side_effect=forbidden):
     from swival.input_dispatch import parse_input_line
-    assert importlib.metadata.version("swival") == "1.9.3"
+    assert importlib.metadata.version("swival") == sys.argv[1]
     for command in ("/audit --all", "!echo should-not-run"):
         parsed = parse_input_line(command)
         assert parsed.is_command or parsed.is_custom_command, parsed

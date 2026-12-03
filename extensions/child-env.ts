@@ -563,16 +563,14 @@ export function resolveSwivalChildEnv(
 	return undefined;
 }
 
-/** Only AgentFS needs an OS write grant for host-exported evidence. */
-export function resolveSwivalEvidenceEnv(
-	args: readonly string[], evidenceDir: string, baseEnv: NodeJS.ProcessEnv,
-	homeDir: string, runCwd: string,
-): NodeJS.ProcessEnv | undefined {
-	let sandbox = lastCliOptionValue(args, "--sandbox"), network = lastCliOptionValue(args, "--network");
+export function resolveSwivalSandboxConfig(
+	args: readonly string[], baseEnv: NodeJS.ProcessEnv, homeDir: string, runCwd: string,
+): { mode?: string; network?: string; unresolved?: true } {
+	let mode = lastCliOptionValue(args, "--sandbox"), network = lastCliOptionValue(args, "--network");
 	const baseDir = path.resolve(runCwd, lastCliOptionValue(args, "--base-dir") ?? runCwd);
 	const configDir = baseEnv.XDG_CONFIG_HOME || path.join(homeDir, ".config");
-	for (const file of [path.join(baseDir, "swival.toml"), path.join(configDir, "swival", "config.toml")]) {
-		if (sandbox !== undefined && network !== undefined) break;
+	for (const file of [path.join(baseDir, "swival.toml"), path.resolve(runCwd, configDir, "swival", "config.toml")]) {
+		if (mode !== undefined && network !== undefined) break;
 		let config: SwivalTomlConfig | undefined;
 		try {
 			const resolved = fs.realpathSync(file), stat = fs.lstatSync(resolved);
@@ -580,16 +578,23 @@ export function resolveSwivalEvidenceEnv(
 			config = readSwivalTomlConfig(resolved);
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
-			return undefined;
+			return { mode, network, unresolved: true };
 		}
-		if (config === undefined) return undefined;
-		const configuredSandbox = sandbox === undefined ? config.string(config.root, "sandbox") : sandbox;
-		const configuredNetwork = network === undefined ? config.string(config.root, "network") : network;
-		if (configuredSandbox === null || configuredNetwork === null) return undefined;
-		sandbox = configuredSandbox;
+		if (config === undefined) return { mode, network, unresolved: true };
+		const configuredMode = mode ?? config.string(config.root, "sandbox");
+		const configuredNetwork = network ?? config.string(config.root, "network");
+		if (configuredMode === null || configuredNetwork === null) return { mode, network, unresolved: true };
+		mode = configuredMode;
 		network = configuredNetwork;
 	}
-	if (sandbox !== "agentfs" || network === "none") return undefined;
+	return { mode, network };
+}
+
+/** Only legacy AgentFS needs a shim to grant writes for host-exported evidence. */
+export function resolveSwivalEvidenceEnv(
+	sandbox: ReturnType<typeof resolveSwivalSandboxConfig>, evidenceDir: string, baseEnv: NodeJS.ProcessEnv,
+): NodeJS.ProcessEnv | undefined {
+	if (sandbox.unresolved || sandbox.mode !== "agentfs" || sandbox.network === "none") return undefined;
 	const entries = (baseEnv.PYTHONPATH ?? "").split(path.delimiter).filter((entry) => entry && entry !== ANTHROPIC_OAUTH_SHIM_DIR);
 	return { ...baseEnv, PI_SWIVAL_EVIDENCE_DIR: evidenceDir, PYTHONDONTWRITEBYTECODE: "1",
 		PYTHONPATH: [ANTHROPIC_OAUTH_SHIM_DIR, ...entries].join(path.delimiter) };

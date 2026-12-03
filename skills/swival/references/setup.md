@@ -2,7 +2,7 @@
 
 Install Swival, point it at a provider, and verify connectivity.
 
-Tracked against Swival 1.9.3 and LiteLLM 1.106.6. Swival requires Python >=3.13,<3.15; operational tests use Python 3.13. The install and upgrade commands below are unpinned; verify versions before a native audit.
+The tests use Swival 1.9.8, LiteLLM 1.111.1, and Python 3.13. The install and upgrade commands below are unpinned; verify versions before a native audit.
 
 Bedrock and Vertex are reached through Swival's native `bedrock` and `vertexai` providers. No proxy process or second routing configuration is required.
 

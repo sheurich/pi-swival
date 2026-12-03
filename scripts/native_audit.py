@@ -43,7 +43,7 @@ class NativeAuditError(Exception):
         return result
 
 
-RUNTIME_VERSIONS = {"swival": "1.9.3", "litellm": "1.106.6"}
+RUNTIME_VERSIONS = {"swival": "1.9.8", "litellm": "1.111.1"}
 SHIM_PROVIDERS = {"anthropic", "bedrock", "geap"}
 ADJUDICATION_ERROR_SENTINEL = "PI_SWIVAL_ADJUDICATION_ERROR"
 ADJUDICATION_ERROR_METRIC = "pi_swival_adjudication_errors"
@@ -345,18 +345,9 @@ def _admit_route(args, profile, routing, *, shim_path, defer_credentials=False):
            for value in options.values()):
         raise NativeAuditError("CONFIG_INVALID")
     import litellm
-    from litellm.types.utils import LlmProviders
-    from litellm.utils import ProviderConfigManager
-    # Pinned adapters without a dynamic models handler must not expose a singleton
-    # bundled catalog. Otherwise Swival's singleton NotFound retry can substitute.
-    # Empty catalogs (len == 0, such as openrouter in LiteLLM 1.106.6) return None
-    # in swival/agent.py:_handle_model_not_found and cannot substitute a model.
-    # For anthropic, bedrock, and geap (vertex_ai), _list_server_models returns [].
+    install_native_route_guards()
     adapter_name = "vertex_ai" if provider == "geap" else provider
-    adapter = LlmProviders(adapter_name)
-    if ((provider not in SHIM_PROVIDERS
-            and ProviderConfigManager.get_provider_model_info(None, adapter) is not None)
-            or len(set(litellm.models_by_provider.get(adapter_name, []))) == 1):
+    if len(set(litellm.models_by_provider.get(adapter_name, []))) == 1:
         raise NativeAuditError("MODEL_REPLACEMENT_UNCONTROLLABLE")
     if provider in SHIM_PROVIDERS:
         _attest_required_shim(shim_path)
@@ -489,8 +480,19 @@ def install_adjudication_hook():
         sys.meta_path.insert(0, _AdjudicationHookFinder())
 
 
+def install_native_route_guards():
+    """Keep native retries on the frozen model and effort in the audited runtime."""
+    from swival import agent
+    if not all(callable(getattr(agent, name, None)) for name in (
+            "_list_server_models", "_ease_rejected_request")):
+        raise NativeAuditError("MODEL_REPLACEMENT_UNCONTROLLABLE")
+    agent._list_server_models = lambda *_args, **_kwargs: []  # pylint: disable=protected-access
+    agent._ease_rejected_request = lambda _kwargs: ""  # pylint: disable=protected-access
+
+
 def launch(cli, cli_args):
     """Run the pinned CLI in-process exactly as direct execution would, hook installed."""
+    install_native_route_guards()
     install_adjudication_hook()
     sys.argv = [cli, *cli_args]
     sys.path[0] = os.path.dirname(cli)

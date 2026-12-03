@@ -1,6 +1,6 @@
 # AgentFS sandbox
 
-[AgentFS](https://github.com/tursodatabase/agentfs) supplies an overlay and platform filesystem sandbox. Swival 1.9.3 invokes it with `--no-default-allows --allow <base-dir>`. On macOS, that grant permits host-base write-through. On Linux, AgentFS 0.6.4 overlays its launch cwd before applying grants, so an identical base path remains in the overlay. Do not assume all Swival writes stay in `delta.db` or that a fresh session prevents host-base mutation.
+[AgentFS](https://github.com/tursodatabase/agentfs) provides a filesystem overlay. On macOS, `--allow <base-dir>` permits writes directly to the original directory. On Linux, AgentFS 0.6.4 applies the overlay to its working directory before it applies grants.
 
 For native audit, `pi-swival` launches AgentFS directly with `--no-default-allows` and a disposable committed snapshot grant (plus a runtime-only auth-store directory inside `HOME` for ChatGPT, excluded from Swival `--add-dir` and model-tool roots). Inner Swival runs `--sandbox builtin` to avoid a second bootstrap, keeping original source and `.git` metadata outside writable scope. Artifacts are read from the snapshot only after verified process-group shutdown.
 
@@ -8,7 +8,11 @@ AgentFS does not provide host-read confidentiality or provider-process egress co
 
 ## Ordinary delegation
 
-Use a disposable `cwd` for write exploration: a fresh AgentFS session (`noSandboxAutoSession: true`) separates session state, not Swival's `--allow <base-dir>` grant. Parallel writable tasks require distinct disposable directories or worktrees; only agents with both `files: none` and `commands: none` may share a `cwd`.
+Set `sandbox: agentfs` in the agent definition or `sandbox = "agentfs"` in your Swival user configuration. Swival itself no longer accepts that setting. For Swival 1.9.8, pi-swival starts AgentFS and grants writes to `cwd`, explicit `--add-dir` paths, and scratch for reports. Use the same path for `cwd` and `baseDir`. Set additional write grants in the agent definition or with `addDirOverride`; global `allowed_dirs` do not grant AgentFS writes.
+
+Set session options in the agent definition or pass them from the tool. Move legacy `sandbox_session` and `sandbox_auto_session` settings out of Swival user configuration. AgentFS delegation refuses `network = "none"`; that setting requires Swival's nono sandbox.
+
+Use a disposable `cwd` for write exploration. A fresh session (`noSandboxAutoSession: true`) does not change the write grant. Parallel writable tasks need separate worktrees. Only agents with both `files: none` and `commands: none` may share a `cwd`.
 
 ## Native source locations
 
@@ -48,7 +52,7 @@ Installation changes require operator approval. Do not install prerequisites to 
 
 ## Sessions and inspection
 
-Swival normally derives a reusable session ID from the project directory. `--sandbox-session <id>` selects an explicit session; `--no-sandbox-auto-session` disables deterministic reuse. Native audit supplies a new random session and refuses reuse.
+Ordinary delegation derives a reusable session ID from the working directory. Set `sandboxSession` to select a session, or `noSandboxAutoSession: true` to disable reuse. Native audit supplies a new random session and refuses reuse.
 
 Session data lives under `~/.agentfs/run/<id>/`, including `delta.db` and the live mount. Inspect active sessions with `agentfs ps`, and inspect an owned session with `agentfs diff <id>`. Overlay changes do not automatically merge back, but writes through an explicit `--allow` path already affect the host.
 
@@ -56,7 +60,7 @@ Do not delete session data or signal recorded PIDs while a process may still use
 
 ## Strict-read isolation
 
-`--sandbox-strict-read` is unsupported and refused by Swival 1.9.3 with AgentFS 0.6.4. No released AgentFS version in the tested contract supplies this feature. Do not describe it as an effective read boundary.
+AgentFS 0.6.4 does not support strict-read isolation. pi-swival refuses `sandboxStrictRead` rather than silently ignoring it.
 
 ## Native validation
 

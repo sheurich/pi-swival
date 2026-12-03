@@ -11,7 +11,7 @@ description: >-
 
 # Swival
 
-Tracked against Swival 1.9.3, LiteLLM 1.106.6, and Python >=3.13,<3.15.
+Tested with Swival 1.9.8, LiteLLM 1.111.1, and Python 3.13.
 
 Access Swival from Pi through `swival-subagent`. Bundled agent definitions live at `../../agents/<name>.md` relative to this skill.
 
@@ -230,7 +230,7 @@ See [auditing-with-swival](../auditing-with-swival/SKILL.md) for route admission
 
 ## Version Preflight & Troubleshooting
 
-The extension requires Swival `>= 1.0.44` and recommends `1.9.3`. Refresh short-lived cloud credentials (AWS SSO, `gcloud auth application-default login`) before dispatch because bundled agents pass `--no-lifecycle`.
+The extension requires Swival `>= 1.0.44` and recommends `1.9.8`. Refresh short-lived cloud credentials (AWS SSO, `gcloud auth application-default login`) before dispatch because bundled agents pass `--no-lifecycle`.
 
 | Error | Remedy |
 |-------|--------|

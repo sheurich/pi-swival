@@ -53,6 +53,7 @@ import {
 	type TraceEvent,
 } from "./contracts.js";
 import { resolveSwivalEvidenceEnv } from "./child-env.js";
+import { externalAgentfsLaunch } from "./ordinary-agentfs.js";
 import { compareSemver, parseSemver } from "./paths.js";
 import { terminalFailureReason } from "./report.js";
 
@@ -503,13 +504,17 @@ export async function runSingleSwival(
 	const started = Date.now();
 	// Attach our internal trace-dir override only if the caller hasn't already
 	// requested one (overrides.traceDir outranks us; mostly useful for tests).
-	const plan = planSwivalLaunch(agent, task, reportPath, runCwd, {
-		...overrides,
-		traceDir: overrides.traceDir ?? traceDir,
-		installedSwivalVersion: overrides.installedSwivalVersion ?? versionCheck.installedVersion,
-	});
-	const childEnv = resolveSwivalEvidenceEnv(plan.argv, tmpDir, plan.env ?? process.env, os.homedir(), plan.cwd) ?? plan.env;
 	try {
+		const swivalPlan = planSwivalLaunch(agent, task, reportPath, runCwd, {
+			...overrides,
+			traceDir: overrides.traceDir ?? traceDir,
+			installedSwivalVersion: overrides.installedSwivalVersion ?? versionCheck.installedVersion,
+		});
+		let externalPlan: LaunchPlan | undefined;
+		try { externalPlan = externalAgentfsLaunch(swivalPlan, versionCheck.installedVersion, tmpDir, os.homedir()); }
+		catch (error) { return failedResult(agent, agentName, task, (error as Error).message); }
+		const plan = externalPlan ?? swivalPlan;
+		const childEnv = externalPlan?.env ?? resolveSwivalEvidenceEnv(plan.sandbox, tmpDir, plan.env ?? process.env) ?? plan.env;
 		const outcome = await new Promise<{ exitCode: number; groupVerified: boolean }>((resolve) => {
 			const proc = spawn(plan.executable, plan.argv, {
 				cwd: plan.cwd,
@@ -722,22 +727,25 @@ export async function runSingleSwivalAsync(
 		await fs.promises.mkdir(artifactDir, { recursive: true, mode: 0o700 });
 		const traceDir = path.join(scratch.path, "trace");
 		await fs.promises.mkdir(traceDir, { mode: 0o700 });
-		plan = planSwivalLaunch(agent, task, path.join(scratch.path, "report.json"), runCwd, {
+		const swivalPlan = planSwivalLaunch(agent, task, path.join(scratch.path, "report.json"), runCwd, {
 			...overrides,
 			// Explicit trace destinations remain caller-owned, not exported here.
 			traceDir: overrides.traceDir ?? traceDir,
 			installedSwivalVersion: overrides.installedSwivalVersion ?? versionCheck.installedVersion,
 		});
+		const externalPlan = externalAgentfsLaunch(swivalPlan, versionCheck.installedVersion, scratch.path, os.homedir());
+		plan = externalPlan ?? swivalPlan;
 		if (plan.taskTransport === "stdin") {
 			await fs.promises.writeFile(path.join(artifactDir, "task.txt"), plan.stdinPayload ?? "", { encoding: "utf-8", mode: 0o600 });
 		}
-		const childEnv = resolveSwivalEvidenceEnv(plan.argv, scratch.path, plan.env ?? process.env, os.homedir(), plan.cwd) ?? plan.env;
+		const childEnv = externalPlan?.env ?? resolveSwivalEvidenceEnv(plan.sandbox, scratch.path, plan.env ?? process.env) ?? plan.env;
 		let stdoutFd: number | undefined;
 		let stderrFd: number | undefined;
 		try {
 			stdoutFd = fs.openSync(stdoutFile, "w");
 			stderrFd = fs.openSync(stderrFile, "w");
-			proc = spawn(process.execPath, [ASYNC_RUNNER_PATH, "--scratch-dir", scratch.path, artifactDir, ...plan.argv], {
+			const executable = externalPlan ? ["--agentfs-executable", plan.executable] : [];
+			proc = spawn(process.execPath, [ASYNC_RUNNER_PATH, "--scratch-dir", scratch.path, ...executable, artifactDir, ...plan.argv], {
 				cwd: plan.cwd,
 				...(childEnv ? { env: childEnv } : {}),
 				shell: false,

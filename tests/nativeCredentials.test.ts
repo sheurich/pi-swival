@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { assertNativeCredentialLifetime, bridgeNativeCredentials, buildNativeAuditArgs, nativeCredentialValues, nativeEnvironment, nativePreflightEnvironment, parseNativePreflight, parseNativeRoute, type NativeRoute } from "../extensions/native-audit.js";
 
 const route = (provider: string): NativeRoute => ({
-	version: 2, runtime: { swival: "1.9.3", litellm: "1.106.6" }, provider, model: "concrete-model",
+	version: 2, runtime: { swival: "1.9.8", litellm: "1.111.1" }, provider, model: "concrete-model",
 	endpoint: provider === "bedrock" ? "us-east-2" : null, profile: null, reasoningEffort: "high", options: {},
 	selection: { profileSource: null, explicitFields: [] }, reportIdentity: { provider, model: "concrete-model" },
 	...(provider === "geap" ? { project: "synthetic-project", location: "global" } : {}),

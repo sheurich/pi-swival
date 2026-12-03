@@ -31,11 +31,11 @@ export const TRACE_EVENT_RING_LIMIT = 1000;
 export const TRACE_TOOL_MAP_LIMIT = 2048;
 export const REPORT_MAX_BYTES = 16 * 1024 * 1024;
 
-export const RECOMMENDED_SWIVAL_VERSION = "1.9.3";
 export const MIN_COMPATIBLE_SWIVAL_VERSION = "1.0.44";
 export const MIN_AGENTFS_VERSION = "0.6.4";
-/** Exact upstream versions whose private state the native audit path reads or patches. */
-export const NATIVE_COMPATIBILITY_MANIFEST = Object.freeze({ swival: "1.9.3", litellm: "1.106.6" });
+/** Exact upstream versions whose private hooks and evidence formats are verified. */
+export const NATIVE_COMPATIBILITY_MANIFEST = Object.freeze({ swival: "1.9.8", litellm: "1.111.1" });
+export const RECOMMENDED_SWIVAL_VERSION = NATIVE_COMPATIBILITY_MANIFEST.swival;
 
 /** Tool parameters the native audit path accepts; every other parameter is refused before preflight. */
 export const NATIVE_PARAM_NAMES: ReadonlySet<string> = new Set([
@@ -319,6 +319,8 @@ export const VALUE_CLI_FLAGS: ReadonlySet<string> = new Set([
 
 export interface CliOptionEntry {
 	readonly flag: string;
+	readonly start: number;
+	readonly end: number;
 	readonly value?: string;
 	readonly dangling?: boolean;
 }
@@ -332,16 +334,16 @@ export function cliOptionEntries(args: readonly string[]): CliOptionEntry[] {
 		if (!token.startsWith("-")) continue;
 		const eq = token.indexOf("=");
 		if (token.startsWith("--") && eq !== -1) {
-			entries.push({ flag: token.slice(0, eq), value: token.slice(eq + 1) });
+			entries.push({ flag: token.slice(0, eq), start: i, end: i + 1, value: token.slice(eq + 1) });
 			continue;
 		}
 		if (VALUE_CLI_FLAGS.has(token)) {
 			const next = args[i + 1];
-			if (next === undefined || next === "--") entries.push({ flag: token, dangling: true });
-			else { entries.push({ flag: token, value: next }); i++; }
+			if (next === undefined || next === "--") entries.push({ flag: token, start: i, end: i + 1, dangling: true });
+			else { entries.push({ flag: token, start: i, end: i + 2, value: next }); i++; }
 			continue;
 		}
-		entries.push({ flag: token });
+		entries.push({ flag: token, start: i, end: i + 1 });
 	}
 	return entries;
 }
@@ -378,6 +380,8 @@ export interface LaunchPlan {
 	};
 	readonly sandbox: {
 		readonly mode?: string;
+		readonly network?: string;
+		readonly unresolved?: true;
 		readonly agentFsRequested: boolean;
 		readonly nonoRequested: boolean;
 		readonly reexecPossible: boolean;

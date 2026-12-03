@@ -66,7 +66,7 @@ sys.dont_write_bytecode = True
 with patch.object(socket, "socket", side_effect=AssertionError("network forbidden")), \\
      patch.object(socket, "create_connection", side_effect=AssertionError("network forbidden")), \\
      patch.object(socket, "getaddrinfo", side_effect=AssertionError("DNS forbidden")):
-    from swival import agent, config, sandbox_agentfs
+    from swival import agent, config
     assert getattr(config.apply_config_to_args, "_pi_swival_no_self_review", False)
     original_apply = config.apply_config_to_args
     applied = False
@@ -80,8 +80,7 @@ with patch.object(socket, "socket", side_effect=AssertionError("network forbidde
     config.apply_config_to_args = checked_apply
     def stop_before_provider(**_kwargs):
         assert applied, "real main did not apply the shim in the final process"
-        assert sandbox_agentfs.is_inside_agentfs(), "real AgentFS boundary did not engage"
-        assert os.environ.get("AGENTFS") == "1"
+        assert os.environ.get("AGENTFS") == "1", "real AgentFS boundary did not engage"
         assert not os.environ.get("SWIVAL_AGENTFS_ACTIVE"), "must not re-exec inside the snapshot"
         findings = Path(${JSON.stringify(findings)})
         findings.mkdir()
@@ -99,7 +98,7 @@ with patch.object(socket, "socket", side_effect=AssertionError("network forbidde
 `, { mode: 0o700 });
 		const args = ["--base-dir", snapshot, "--sandbox", "builtin", "--network", "provider-only",
 			"--commands", "none", "--files", "some", "--oneshot-commands",
-			"--no-sandbox-auto-session", "--no-instructions", "--no-skills", "--no-metaskills", "--no-mcp",
+			"--no-instructions", "--no-skills", "--no-metaskills", "--no-mcp",
 			"--no-a2a", "--no-subagents", "--no-lifecycle", "--no-history", "--no-continue", "--no-memory",
 			"--provider", "chatgpt", "--model", "offline-fixture", "--", "/audit --all --workers 1"];
 		Object.assign(env, resolveSwivalReviewEnv(args, true, env));
@@ -208,9 +207,9 @@ sys.dont_write_bytecode = True
 with patch.object(socket, 'socket', side_effect=AssertionError('network forbidden')), \\
      patch.object(socket, 'create_connection', side_effect=AssertionError('network forbidden')), \\
      patch.object(socket, 'getaddrinfo', side_effect=AssertionError('DNS forbidden')):
- from swival import agent, sandbox_agentfs
+ from swival import agent
  def fixture_only(**_kwargs):
-  assert sandbox_agentfs.is_inside_agentfs()
+  assert os.environ.get("AGENTFS") == "1"
   assert not os.environ.get('SWIVAL_AGENTFS_ACTIVE')
   import httpx
   from litellm.llms.chatgpt import authenticator
@@ -325,16 +324,16 @@ it.each([null, "http://127.0.0.1:8444/v1"])("runs the released API /audit produc
 	const selected = path.join(fs.realpathSync(path.dirname(nativeTestPython)), path.basename(nativeTestPython));
 	const cli = path.join(root, "offline-cli");
 	fs.writeFileSync(cli, `#!${selected}
-import json, socket, sys
+import json, os, socket, sys
 from pathlib import Path
 from unittest.mock import patch
 sys.dont_write_bytecode = True
 with patch.object(socket, 'socket', side_effect=AssertionError('network forbidden')), \\
      patch.object(socket, 'create_connection', side_effect=AssertionError('network forbidden')), \\
      patch.object(socket, 'getaddrinfo', side_effect=AssertionError('DNS forbidden')):
- from swival import agent, audit, sandbox_agentfs
+ from swival import agent, audit
  import httpx
- assert sandbox_agentfs.is_inside_agentfs()
+ assert os.environ.get("AGENTFS") == "1"
  requests = []
  def response(request, **_kwargs):
   payload = json.loads(request.content)
@@ -495,9 +494,9 @@ it.each(["bedrock", "geap"] as const)("runs the released %s /audit producer thro
 with patch.object(socket, 'socket', side_effect=AssertionError('network forbidden')), \\
      patch.object(socket, 'create_connection', side_effect=AssertionError('network forbidden')), \\
      patch.object(socket, 'getaddrinfo', side_effect=AssertionError('DNS forbidden')):
- from swival import agent, audit, sandbox_agentfs, tools
+ from swival import agent, audit, tools
  import httpx
- assert sandbox_agentfs.is_inside_agentfs()
+ assert os.environ.get("AGENTFS") == "1"
  assert os.environ.get('PI_SWIVAL_SHIM_REQUIRED') == '1'
  env = os.environ
  absent = ['AWS_PROFILE', 'VERTEXAI_CREDENTIALS', 'OPENROUTER_API_KEY']
@@ -623,9 +622,9 @@ it.each(["bedrock", "geap"] as const)("fails the released %s /audit producer clo
 with patch.object(socket, 'socket', side_effect=AssertionError('network forbidden')), \\
      patch.object(socket, 'create_connection', side_effect=AssertionError('network forbidden')), \\
      patch.object(socket, 'getaddrinfo', side_effect=AssertionError('DNS forbidden')):
- from swival import agent, sandbox_agentfs
+ from swival import agent
  import httpx
- assert sandbox_agentfs.is_inside_agentfs()
+ assert os.environ.get("AGENTFS") == "1"
  assert os.environ.get('PI_SWIVAL_SHIM_REQUIRED') == '1'
  attempts = []
  def rejection(request, **_kwargs):

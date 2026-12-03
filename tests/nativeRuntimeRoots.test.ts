@@ -163,7 +163,7 @@ describe("native runtime configuration roots", () => {
 			const safe = path.join(f.root, "trusted-runtime"); fs.mkdirSync(safe); fs.symlinkSync(safe, selected);
 			const original = vi.mocked(execFile).getMockImplementation()!;
 			const probes: string[] = [];
-			const route = { version: 2, runtime: { swival: "1.9.3", litellm: "1.106.6" }, provider: "openrouter",
+			const route = { version: 2, runtime: { swival: "1.9.8", litellm: "1.111.1" }, provider: "openrouter",
 				model: "example/concrete", endpoint: null, profile: null, reasoningEffort: null, options: {},
 				selection: { profileSource: null, explicitFields: [] }, reportIdentity: { provider: "openrouter", model: "example/concrete" } };
 			vi.mocked(execFile).mockImplementation(((exe: string, args: string[], options: any, callback: any) => {
@@ -208,7 +208,7 @@ describe("native runtime configuration roots", () => {
 		fs.writeFileSync(path.join(bin, tool), `#!${f.runtime.python}\n`, { mode: 0o700 });
 		f.runtime.searchPath = [bin, "/usr/bin", "/bin"].join(path.delimiter);
 		const stateRoot = provider === "bedrock" ? path.join(home, ".aws") : path.join(home, ".config", "gcloud");
-		const route = { version: 2, runtime: { swival: "1.9.3", litellm: "1.106.6" }, provider, model: "concrete-model",
+		const route = { version: 2, runtime: { swival: "1.9.8", litellm: "1.111.1" }, provider, model: "concrete-model",
 			endpoint: provider === "bedrock" ? "us-east-2" : null, profile: null, reasoningEffort: null, options: {},
 			selection: { profileSource: null, explicitFields: [] }, reportIdentity: { provider, model: "concrete-model" },
 			...(provider === "geap" ? { project: "synthetic-project", location: "global" } : {}) };

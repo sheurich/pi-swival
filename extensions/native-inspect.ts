@@ -229,7 +229,7 @@ const pythonAsciiString = (value: string) => JSON.stringify(value).replace(/[\u0
 	(character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`);
 const pythonStringList = (value: string[]) => `[${value.map(pythonAsciiString).join(", ")}]`;
 
-/** Match Swival 1.9.3 `_finding_key` for the released FindingRecord schema only. */
+/** Match Swival 1.9.8 `_finding_key` for the released FindingRecord schema only. */
 export function nativeFindingKey(value: unknown): string | undefined {
 	const finding = releasedFinding(value);
 	if (!finding) return undefined;

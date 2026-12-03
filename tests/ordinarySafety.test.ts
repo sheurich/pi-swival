@@ -37,6 +37,7 @@ vi.mock("@earendil-works/pi-tui", () => ({ Container: class {}, Markdown: class 
 vi.mock("typebox", () => ({ Type: new Proxy({}, { get: (_target, key) => (...args: unknown[]) => key === "Object" ? { properties: args[0] } : {} }) }));
 import registerExtension, { findRunMeta, isMutatingCwdAgent, preflightSwivalVersion, pruneOldArtifacts, resetSwivalVersionCache, runSingleSwivalAsync } from "../extensions/index.js";
 import type { SwivalAgentConfig } from "../extensions/agents.js";
+import { NATIVE_COMPATIBILITY_MANIFEST } from "../extensions/contracts.js";
 
 const roots: string[] = [];
 function fixture() {
@@ -182,7 +183,9 @@ describe("plain-text task delivery", () => {
 	it("uses the installed released parser offline to classify enveloped slash and bang tasks as plain prompts", () => {
 		const inputs = ["/audit --all", "!echo should-not-run", "  /reset", "\n!literal", "--help"].map((task) => envelope + task);
 		const script = new URL("./ordinary_parser_fixture.py", import.meta.url);
-		expect(JSON.parse(execFileSync(nativeTestPython, [script.pathname], { input: JSON.stringify(inputs), encoding: "utf8", timeout: 10000 }))).toEqual(inputs);
+		expect(JSON.parse(execFileSync(nativeTestPython, [script.pathname, NATIVE_COMPATIBILITY_MANIFEST.swival], {
+			input: JSON.stringify(inputs), encoding: "utf8", timeout: 10000,
+		}))).toEqual(inputs);
 	});
 });
 
