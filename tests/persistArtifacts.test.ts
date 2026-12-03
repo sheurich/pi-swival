@@ -205,7 +205,7 @@ describe("persistArtifacts", () => {
 		fs.mkdirSync(artifactRoot);
 		fs.writeFileSync(path.join(binDir, "swival"), [
 			`#!${process.execPath}`,
-			'const fs = require("node:fs");',
+			'import * as fs from "node:fs";',
 			'const args = process.argv.slice(2);',
 			'const report = args[args.indexOf("--report") + 1];',
 			'fs.writeFileSync(report, JSON.stringify({ result: { outcome: "error", error_message: "boom", exit_code: 23 } }));',
@@ -216,7 +216,7 @@ describe("persistArtifacts", () => {
 		try {
 			process.env.PATH = `${binDir}${path.delimiter}${savedPath ?? ""}`;
 			resetSwivalVersionCache();
-			await preflightSwivalVersion(async () => "1.9.3");
+			await preflightSwivalVersion(async () => "1.9.8");
 			const agent = {
 				name: "sync-exit-agent",
 				description: "test",

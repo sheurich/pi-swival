@@ -32,7 +32,7 @@ beforeEach(() => {
 		calls.push({ args: [...args] });
 		queueMicrotask(() => {
 			if (args.includes("--version")) {
-				proc.stdout.write("1.0.45");
+				proc.stdout.write("1.9.8");
 			} else {
 				const reportIndex = args.indexOf("--report");
 				if (reportIndex >= 0) {

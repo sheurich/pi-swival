@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { mockOrdinaryAgentfsExecutables } from "./ordinaryAgentfsFixture.js";
 import { EventEmitter } from "node:events";
 import { setImmediate as realImmediate, setTimeout as realTimeout } from "node:timers";
 import * as extension from "../extensions/index.js";
@@ -16,10 +17,16 @@ vi.mock("node:child_process", async () => ({
 	spawn: execution.spawn,
 }));
 
-function artifactDirectoryFromSpawn(call: any[]): string {
-	const argv = call[1] as string[];
-	expect(argv[1]).toBe("--scratch-dir");
-	return argv[3];
+function artifactDirectoryFromResult(result: { content: Array<{ text: string }> }): string {
+	const artifactDir = /^artifactDir: +(.+)$/m.exec(result.content[0].text)?.[1];
+	expect(artifactDir).toBeDefined();
+	return artifactDir!;
+}
+
+function stubOrdinaryAgentfs() {
+	const { bin, cleanup } = mockOrdinaryAgentfsExecutables();
+	vi.stubEnv("PATH", `${bin}${path.delimiter}${process.env.PATH ?? ""}`);
+	disposers.push(cleanup);
 }
 
 const OWNER = "11111111-1111-4111-8111-111111111111";
@@ -33,7 +40,7 @@ async function indexedFixture() {
 	vi.resetModules();
 	const fresh = await import("../extensions/index.js");
 	const observed = await import("../extensions/async-observation.js");
-	await fresh.preflightSwivalVersion(async () => "1.0.45");
+	await fresh.preflightSwivalVersion(async () => "1.9.8");
 	const root = rootDir();
 	const owner = { ownerSessionId: OWNER, ownerSessionFile: "/synthetic/session.jsonl" };
 	const agent: any = { name: "test", source: "user", description: "test", systemPrompt: "", filePath: "/test.md" };
@@ -305,8 +312,9 @@ describe("session-scoped async observation lifecycle", () => {
 	it.each(["replace", "shutdown", "reload"])(
 		"does not reactivate a stale session after %s during async approval", async (change) => {
 			vi.stubEnv("PI_SWIVAL_TRUST_PROJECT_AGENTS", "0");
-			await extension.preflightSwivalVersion(async () => "1.0.45");
+			await extension.preflightSwivalVersion(async () => "1.9.8");
 			const root = fs.realpathSync(rootDir());
+			stubOrdinaryAgentfs();
 			const agentDir = path.join(root, ".pi", "swival-agents");
 			fs.mkdirSync(agentDir, { recursive: true });
 			fs.writeFileSync(path.join(agentDir, "project-test.md"),
@@ -341,7 +349,7 @@ describe("session-scoped async observation lifecycle", () => {
 			expect(result.isError).not.toBe(true);
 			expect(registrations).toHaveLength(count);
 			if (change !== "shutdown") expect(registrations.at(-1)!.dispose).not.toHaveBeenCalled();
-			const artifactDir = artifactDirectoryFromSpawn(execution.spawn.mock.calls[0]);
+			const artifactDir = artifactDirectoryFromResult(result);
 			expect(JSON.parse(fs.readFileSync(path.join(artifactDir, "run-meta.json"), "utf8")))
 				.toMatchObject({ ownerSessionId: OWNER, ownerSessionFile: "/synthetic/session.jsonl" });
 			proc.emit("close", 1);
@@ -355,8 +363,9 @@ describe("session-scoped async observation lifecycle", () => {
 		{ replacement: "same-owner session start", owner: OWNER, reload: false },
 	])("retires approval before session_start without displacing a $replacement", async ({ owner, reload }) => {
 		vi.stubEnv("PI_SWIVAL_TRUST_PROJECT_AGENTS", "0");
-		await extension.preflightSwivalVersion(async () => "1.0.45");
+		await extension.preflightSwivalVersion(async () => "1.9.8");
 		const root = fs.realpathSync(rootDir());
+		stubOrdinaryAgentfs();
 		const agentDir = path.join(root, ".pi", "swival-agents");
 		fs.mkdirSync(agentDir, { recursive: true });
 		fs.writeFileSync(path.join(agentDir, "project-test.md"),
@@ -410,7 +419,7 @@ describe("session-scoped async observation lifecycle", () => {
 		// The launch still proceeds with its captured owner; only observation is retired.
 		expect(result.isError).not.toBe(true);
 		expect(execution.spawn).toHaveBeenCalledOnce();
-		const artifactDir = artifactDirectoryFromSpawn(execution.spawn.mock.calls[0]);
+		const artifactDir = artifactDirectoryFromResult(result);
 		expect(JSON.parse(fs.readFileSync(path.join(artifactDir, "run-meta.json"), "utf8")))
 			.toMatchObject({ ownerSessionId: OWNER, ownerSessionFile: "/synthetic/session.jsonl" });
 		expect.soft(adapter).toHaveBeenCalledOnce();
@@ -432,8 +441,9 @@ describe("session-scoped async observation lifecycle", () => {
 
 	it("ignores a foreign shutdown while first-use approval is pending", async () => {
 		vi.stubEnv("PI_SWIVAL_TRUST_PROJECT_AGENTS", "0");
-		await extension.preflightSwivalVersion(async () => "1.0.45");
+		await extension.preflightSwivalVersion(async () => "1.9.8");
 		const root = fs.realpathSync(rootDir());
+		stubOrdinaryAgentfs();
 		const agentDir = path.join(root, ".pi", "swival-agents");
 		fs.mkdirSync(agentDir, { recursive: true });
 		fs.writeFileSync(path.join(agentDir, "project-test.md"),
@@ -703,8 +713,9 @@ describe("B1/B2 opt-in and owner-index regressions", () => {
 			vi.resetModules();
 			const standalone = await import("../extensions/index.js");
 			const standaloneObservation = await import("../extensions/async-observation.js");
-			await standalone.preflightSwivalVersion(async () => "1.0.45");
+			await standalone.preflightSwivalVersion(async () => "1.9.8");
 			const root = fs.realpathSync(rootDir()); artifact(root, "owned-unknown");
+			stubOrdinaryAgentfs();
 			const agentDir = path.join(root, ".pi", "swival-agents");
 			fs.mkdirSync(agentDir, { recursive: true });
 			fs.writeFileSync(path.join(agentDir, "test.md"), "---\nname: test\ndescription: Synthetic\n---\nSynthetic prompt");
@@ -720,7 +731,7 @@ describe("B1/B2 opt-in and owner-index regressions", () => {
 				const proc = new EventEmitter() as any; proc.unref = vi.fn(); execution.spawn.mockReturnValue(proc);
 				const result = await r.tool.execute("call", { agent: "test", task: "task", agentScope: "project", async: true }, undefined, undefined, ctx);
 				expect(result.isError).not.toBe(true);
-				const dir = artifactDirectoryFromSpawn(execution.spawn.mock.calls.at(-1)!);
+				const dir = artifactDirectoryFromResult(result);
 				expect(JSON.parse(fs.readFileSync(path.join(dir, "run-meta.json"), "utf8"))).toMatchObject({ ownerSessionId: OWNER });
 				disposers.push(() => proc.emit("close", 1));
 			}
@@ -1031,8 +1042,9 @@ describe("B1/B2 opt-in and owner-index regressions", () => {
 describe("async launch observation", () => {
 	it.each(["launch", "older"])(
 		"publishes acknowledged local activity while the %s artifact scan is deferred", async (scan) => {
-			await extension.preflightSwivalVersion(async () => "1.0.45");
+			await extension.preflightSwivalVersion(async () => "1.9.8");
 			const root = fs.realpathSync(rootDir());
+			stubOrdinaryAgentfs();
 			const agentDir = path.join(root, ".pi", "swival-agents");
 			fs.mkdirSync(agentDir, { recursive: true });
 			fs.writeFileSync(path.join(agentDir, "project-test.md"),
@@ -1085,7 +1097,7 @@ describe("async launch observation", () => {
 				const result = await r.tool.execute("call", { agent: "project-test", task: "task",
 					agentScope: "project", async: true }, undefined, undefined, ctx);
 				expect(result.isError).not.toBe(true);
-				const artifactDir = artifactDirectoryFromSpawn(execution.spawn.mock.calls[0]);
+				const artifactDir = artifactDirectoryFromResult(result);
 				const { runId } = JSON.parse(fs.readFileSync(path.join(artifactDir, "run-meta.json"), "utf8"));
 				// No refresh or asynchronous observation work is required after the acknowledgement.
 				expect.soft(provider.listActiveWork()).toEqual([{ id: runId, sessionId: "/synthetic/session.jsonl" }]);
@@ -1118,7 +1130,7 @@ describe("async launch observation", () => {
 		vi.resetModules();
 		const fresh = await import("../extensions/index.js");
 		const freshObservation = await import("../extensions/async-observation.js");
-		await fresh.preflightSwivalVersion(async () => "1.0.45");
+		await fresh.preflightSwivalVersion(async () => "1.9.8");
 		const root = rootDir();
 		const owner = { ownerSessionId: OWNER, ownerSessionFile: "/synthetic/session.jsonl" };
 		const agent: any = { name: "test", source: "user", description: "test", systemPrompt: "", filePath: "/test.md" };
@@ -1161,7 +1173,7 @@ describe("async launch observation", () => {
 	});
 
 	it("uses a local handle for running and leaves explicit result retrieval unchanged", async () => {
-		await extension.preflightSwivalVersion(async () => "1.0.45");
+		await extension.preflightSwivalVersion(async () => "1.9.8");
 		const root = rootDir(); const proc = new EventEmitter() as any;
 		proc.pid = undefined; proc.unref = vi.fn(); execution.spawn.mockReturnValue(proc);
 		const agent: any = { name: "test", source: "user", description: "test", systemPrompt: "", filePath: "/test.md" };
@@ -1183,7 +1195,7 @@ describe("async launch observation", () => {
 	});
 
 	it("captures owner data before launch awaits and never adopts an ownerless launch", async () => {
-		await extension.preflightSwivalVersion(async () => "1.0.45");
+		await extension.preflightSwivalVersion(async () => "1.9.8");
 		const root = rootDir(); const proc = new EventEmitter() as any;
 		proc.pid = undefined; proc.unref = vi.fn(); execution.spawn.mockReturnValue(proc);
 		const agent: any = { name: "test", source: "user", description: "test", systemPrompt: "", filePath: "/test.md" };
@@ -1203,7 +1215,7 @@ describe("async launch observation", () => {
 	});
 
 	it.each(["close", "error"])("persists launch ownership and observes an early %s without stranding execution", async (event) => {
-		await extension.preflightSwivalVersion(async () => "1.0.45");
+		await extension.preflightSwivalVersion(async () => "1.9.8");
 		const root = rootDir();
 		const proc = new EventEmitter() as any;
 		proc.pid = undefined; proc.unref = vi.fn();
@@ -1500,7 +1512,7 @@ describe("B4 stable artifact root provenance", () => {
 
 	it("resolves direct async launch paths before the first await and persists absolute paths", async () => {
 		vi.resetModules(); const fresh = await import("../extensions/index.js");
-		await fresh.preflightSwivalVersion(async () => "1.0.45");
+		await fresh.preflightSwivalVersion(async () => "1.9.8");
 		const root = rootDir(); const expected = path.join(root, "relative-launch");
 		const proc = new EventEmitter() as any; proc.unref = vi.fn(); proc.pid = 88888;
 		execution.spawn.mockReturnValue(proc); disposers.push(() => proc.emit("close", 1));

@@ -19,7 +19,7 @@ pi --version
 swival --version
 ```
 
-Use Swival 1.9.3, LiteLLM 1.106.6, and Python >=3.13,<3.15; operational tests use Python 3.13. The installation commands above are unpinned. You also need an LLM provider configured for Swival. If you already use swival from the terminal, the existing config works. Otherwise, see `skills/swival/references/setup.md` for native and local provider setup.
+Use Swival 1.9.8 or later. The tests use LiteLLM 1.111.1 and Python 3.13. The installation commands above are unpinned. You also need an LLM provider configured for Swival. If you already use swival from the terminal, the existing config works. Otherwise, see `skills/swival/references/setup.md` for native and local provider setup.
 
 ## Install the package
 

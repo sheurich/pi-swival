@@ -14,19 +14,13 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const loadFixture = (name: string): Record<string, unknown> =>
 	JSON.parse(fs.readFileSync(path.join(here, "fixtures", name), "utf-8")) as Record<string, unknown>;
 
-// Known bug (Swival 1.0.40 + AgentFS 0.6.4): `report.sandbox.mode` is written
-// straight from argv (report.py:349), so it says "agentfs" whether or not
-// the process actually re-exec'd into the overlay. Only the re-exec'd
-// process sets `sandbox.agentfs_version` (and, when there was something to
-// diff, `sandbox.diff_hint`). A regression check that only asserts on
-// `sandbox.mode` would pass even when isolation silently did not happen.
 describe("agentFsBootstrapFailure", () => {
 	it("is a no-op when the sandbox was not requested, regardless of report", () => {
 		expect(agentFsBootstrapFailure(false, undefined)).toBeUndefined();
 		expect(agentFsBootstrapFailure(false, summarizeReport({}))).toBeUndefined();
 	});
 
-	it("fails when agentfs was requested but no report exists to confirm the re-exec", () => {
+	it("fails when AgentFS was requested but no report confirms bootstrap", () => {
 		const failure = agentFsBootstrapFailure(true, undefined);
 		expect(failure).toBeDefined();
 		expect(failure?.text).toMatch(/no report/i);
@@ -40,10 +34,7 @@ describe("agentFsBootstrapFailure", () => {
 		expect(failure?.text).toMatch(/builtin/);
 	});
 
-	it("fails when sandbox.mode says agentfs but agentfs_version (re-exec-only evidence) is absent", () => {
-		// This is the exact known-bug shape: swival was invoked with
-		// --sandbox agentfs, the report's mode field reflects that argv
-		// value, but nothing proves the re-exec into the overlay happened.
+	it("fails when sandbox.mode says agentfs but agentfs_version is absent", () => {
 		const report = summarizeReport(loadFixture("report-agentfs-missing-evidence.json"));
 		expect(report.sandbox?.mode).toBe("agentfs");
 		expect(report.sandbox?.agentfsVersion).toBeUndefined();

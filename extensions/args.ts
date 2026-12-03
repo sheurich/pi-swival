@@ -38,7 +38,7 @@ import {
 	hasCliFlag,
 	lastCliOptionValue,
 } from "./contracts.js";
-import { compareSemver, walkCanonicalPathSync } from "./paths.js";
+import { walkCanonicalPathSync } from "./paths.js";
 
 export { SWIVAL_OPTION_DESCRIPTORS, VALUE_CLI_FLAGS, type SwivalOptionDescriptor } from "./contracts.js";
 
@@ -245,8 +245,7 @@ export function buildSwivalArgs(
 	const effectiveA2a = Boolean(a2aConfig) || agent.allowA2a === true || agent.noA2a === false;
 	if (agent.source === "project" && effectiveA2a) throw new SwivalArgumentError(`Project-scope agent "${agent.name}" cannot enable A2A.`);
 	if (agent.noA2a !== false && !effectiveA2a) args.push("--no-a2a");
-	const supportsWebSearchFlag = overrides.installedSwivalVersion === undefined || compareSemver(overrides.installedSwivalVersion, "1.9.0") >= 0;
-	if (agent.noWebSearch !== false && supportsWebSearchFlag) args.push("--no-web-search");
+	if (agent.noWebSearch !== false) args.push("--no-web-search");
 	if (agent.noHistory !== false) args.push("--no-history");
 	if (agent.noContinue !== false) args.push("--no-continue");
 	if (agent.noMemory !== false) args.push("--no-memory");

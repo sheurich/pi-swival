@@ -17,7 +17,7 @@ describe("argument-validation dispatch boundary", () => {
 		const binDir = path.join(root, "bin");
 		fs.mkdirSync(binDir);
 		const fakeSwival = path.join(binDir, "swival");
-		fs.writeFileSync(fakeSwival, '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "1.0.45"; exit 0; fi\nexit 0\n', { mode: 0o755 });
+		fs.writeFileSync(fakeSwival, '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "1.9.8"; exit 0; fi\nexit 0\n', { mode: 0o755 });
 		originalPath = process.env.PATH;
 		process.env.PATH = `${binDir}:${originalPath ?? ""}`;
 

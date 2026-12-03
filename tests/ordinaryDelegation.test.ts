@@ -104,7 +104,7 @@ const args = process.argv.slice(2);
 
 // Swival version check probe
 if (args.includes('--version')) {
-  console.log('1.0.45');
+  console.log('1.9.8');
   process.exit(0);
 }
 
@@ -211,7 +211,7 @@ process.exit(0);
 		fs.writeFileSync(path.join(binDir, "swival"), `#!/usr/bin/env node
 const fs = require('node:fs');
 const args = process.argv.slice(2);
-if (args.includes('--version')) { console.log('1.9.3'); process.exit(0); }
+if (args.includes('--version')) { console.log('1.9.8'); process.exit(0); }
 fs.appendFileSync(${JSON.stringify(calls)}, 'run\\n');
 fs.writeFileSync(args[args.indexOf('--report') + 1], ${JSON.stringify(JSON.stringify(report))});
 console.log('streamed partial work');
@@ -238,7 +238,7 @@ const fs = require('node:fs');
 const args = process.argv.slice(2);
 
 if (args.includes('--version')) {
-  console.log('1.0.45');
+  console.log('1.9.8');
   process.exit(0);
 }
 
@@ -293,7 +293,7 @@ const fs = require('node:fs');
 const args = process.argv.slice(2);
 
 if (args.includes('--version')) {
-  console.log('1.0.45');
+  console.log('1.9.8');
   process.exit(0);
 }
 

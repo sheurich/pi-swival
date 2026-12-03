@@ -4,13 +4,17 @@ import { PassThrough } from "node:stream";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { mockOrdinaryAgentfsExecutables } from "./ordinaryAgentfsFixture.js";
 import { captureAgentYamlWarnings, yamlWarningFixtures } from "./fixtures/agentYamlWarnings.js";
 
-vi.mock("node:child_process", () => ({ spawn: vi.fn() }));
+vi.mock("node:child_process", async (importOriginal) => ({
+	...await importOriginal<typeof import("node:child_process")>(), spawn: vi.fn(),
+}));
 import { spawn } from "node:child_process";
 import registerExtension from "../extensions/index.js";
 import { discoverSwivalAgents } from "../extensions/agents.js";
 
+let agentfs: ReturnType<typeof mockOrdinaryAgentfsExecutables> | undefined;
 let root: string;
 let userDir: string;
 let projectDir: string;
@@ -43,6 +47,9 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	agentfs?.cleanup();
+	agentfs = undefined;
+	vi.unstubAllEnvs();
 	vi.restoreAllMocks();
 	if (savedAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
 	else process.env.PI_CODING_AGENT_DIR = savedAgentDir;
@@ -58,7 +65,7 @@ describe("swival-subagent action:list", () => {
 			diagnostics: [{ code: "invalid_definition", source: "user" }],
 		});
 		const { preflightSwivalVersion } = await import("../extensions/index.js");
-		await preflightSwivalVersion(async () => "1.0.46");
+		await preflightSwivalVersion(async () => "1.9.8");
 		// Explicit empty selector still fails closed without spawning.
 		const blankResult = await execute({ task: "synthetic task", agent: "" });
 		expect(blankResult.isError).toBe(true);
@@ -294,7 +301,7 @@ function mockSuccessfulSpawn() {
 		proc.kill = vi.fn();
 		proc.unref = vi.fn();
 		queueMicrotask(() => {
-			if (args.includes("--version")) proc.stdout.write("1.0.46");
+			if (args.includes("--version")) proc.stdout.write("1.9.8");
 			else {
 				const reportIndex = args.indexOf("--report");
 				if (reportIndex !== -1) {
@@ -316,7 +323,7 @@ describe("discovery dispatch validation", () => {
 		"fails closed for explicit blank/whitespace agent selector %j across modes without spawning", async (blank) => {
 			write(userDir, "valid.md", "name: valid\ndescription: visible helper\nfiles: none\ncommands: none");
 			const { preflightSwivalVersion } = await import("../extensions/index.js");
-			await preflightSwivalVersion(async () => "1.0.46");
+			await preflightSwivalVersion(async () => "1.9.8");
 			for (const params of [
 				{ agent: blank, task: "task" },
 				{ agent: blank, task: "task", async: true },
@@ -372,7 +379,7 @@ describe("discovery dispatch validation", () => {
 		write(userDir, "default.md", "name: swival\ndescription: default helper\nfiles: none\ncommands: none");
 		const launches: string[][] = [];
 		const { preflightSwivalVersion } = await import("../extensions/index.js");
-		await preflightSwivalVersion(async () => "1.0.46");
+		await preflightSwivalVersion(async () => "1.9.8");
 		vi.mocked(spawn).mockImplementation(((_exe: string, args: string[], options: any) => {
 			launches.push(args);
 			expect(options).toMatchObject({ cwd: root, shell: false });
@@ -421,6 +428,8 @@ describe("discovery dispatch validation", () => {
 	});
 
 	it("dispatches a listed normal custom selector using its higher-priority repair's prompt and config", async () => {
+		agentfs = mockOrdinaryAgentfsExecutables();
+		vi.stubEnv("PATH", `${agentfs.bin}${path.delimiter}${process.env.PATH ?? ""}`);
 		write(userDir, "custom.md", 'name: "alpha beta"\ndescription: broken lower\nmaxTurns: []');
 		fs.writeFileSync(path.join(projectDir, "custom.md"), [
 			"---", 'name: "alpha beta"', "description: repaired helper", "files: none", "commands: none",
@@ -442,7 +451,7 @@ describe("discovery dispatch validation", () => {
 				expect(options).toMatchObject({ cwd: root, shell: false });
 			}
 			queueMicrotask(() => {
-				if (args.includes("--version")) proc.stdout.write("1.0.45");
+				if (args.includes("--version")) proc.stdout.write("1.9.8");
 				else fs.writeFileSync(args[args.indexOf("--report") + 1], JSON.stringify({
 					result: { outcome: "success", answer: "SELECTED_REPAIR_OK", exit_code: 0 },
 					sandbox: { mode: "agentfs", agentfs_version: "synthetic-test-version" },
@@ -537,7 +546,7 @@ describe("discovery dispatch validation", () => {
 			proc.kill = vi.fn();
 			proc.unref = vi.fn();
 			queueMicrotask(() => {
-				if (args.includes("--version")) proc.stdout.write("1.0.45");
+				if (args.includes("--version")) proc.stdout.write("1.9.8");
 				else {
 					const reportIndex = args.indexOf("--report");
 					fs.writeFileSync(args[reportIndex + 1], JSON.stringify({
