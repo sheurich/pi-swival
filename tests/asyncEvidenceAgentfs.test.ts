@@ -97,12 +97,12 @@ process.exit(result.status ?? 1);`, { mode: 0o700 });
 it.each([
 	{ mode: "sync", sandbox: "agentfs", config: "" },
 	{ mode: "async", sandbox: "agentfs", config: "" },
-	{ mode: "sync", config: 'sandbox = "agentfs"' },
-	{ mode: "async", config: 'sandbox = "agentfs"' },
+	{ mode: "refuse inherited AgentFS", config: 'sandbox = "agentfs"' },
+	{ mode: "async refuse inherited AgentFS", config: 'sandbox = "agentfs"' },
 	{ mode: "missing bootstrap", sandbox: "agentfs", config: "" },
 	{ mode: "refuse network none", sandbox: "agentfs", config: 'network = "none"' },
-	{ mode: "async refuse network none", config: 'sandbox = "agentfs"\nnetwork = "none"' },
-	{ mode: "refuse strict read", config: 'sandbox = "agentfs"\nsandbox_strict_read = true' },
+	{ mode: "async refuse network none", sandbox: "agentfs", config: 'network = "none"' },
+	{ mode: "refuse strict read", sandbox: "agentfs", config: 'sandbox_strict_read = true' },
 	{ mode: "refuse project config", project: 'sandbox = "agentfs"', config: "" },
 ] as const)("checks real Swival under AgentFS: $mode / $config", async (sample) => {
 	const { mode } = sample;
@@ -140,9 +140,9 @@ exec ${JSON.stringify(agentfs)} "$@"
 			...("sandbox" in sample ? { sandbox: sample.sandbox } : {}), sandboxSession: session,
 			commands: "none", noInstructions: true, noSkills: true };
 		if (mode === "missing bootstrap") vi.stubEnv("AGENTFS", "1");
-		if (mode === "async refuse network none") {
+		if (mode.startsWith("async refuse")) {
 			await expect(runSingleSwivalAsync(base, [agent], agent.name, "offline task", undefined, {}, artifacts))
-				.rejects.toThrow(/network none/);
+				.rejects.toThrow(mode === "async refuse network none" ? /explicit network/ : /explicit sandbox/);
 			expect(fs.existsSync(recordedArgv)).toBe(false);
 			return;
 		}
@@ -158,7 +158,8 @@ exec ${JSON.stringify(agentfs)} "$@"
 					expect(stderr).toMatch(/strict read/);
 					expect(result.finalOutput).not.toContain("offline async evidence");
 				} else {
-					expect(result.errorMessage).toMatch(mode === "refuse network none" ? /network none/ : /project configuration exists/);
+					expect(result.errorMessage).toMatch(mode === "refuse network none" ? /explicit network/ :
+						mode === "refuse inherited AgentFS" ? /explicit sandbox/ : /project configuration exists/);
 					expect(fs.existsSync(recordedArgv)).toBe(false);
 				}
 				return;

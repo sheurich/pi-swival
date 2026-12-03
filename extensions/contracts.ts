@@ -315,6 +315,7 @@ export const SWIVAL_OPTION_DESCRIPTORS: readonly SwivalOptionDescriptor[] = [
 export const VALUE_CLI_FLAGS: ReadonlySet<string> = new Set([
 	...SWIVAL_OPTION_DESCRIPTORS.filter((d) => d.cliFlag && d.kind !== "boolean").map((d) => d.cliFlag!),
 	"--report", "--trace-dir", "--system-prompt", "--gcp-project", "--location",
+	"--decision-model", "--decision-base-url", "--decision-api-key",
 ]);
 
 export interface CliOptionEntry {
@@ -371,6 +372,7 @@ export interface LaunchPlan {
 	readonly taskTransport: "argv" | "stdin";
 	readonly stdinPayload?: string;
 	readonly env?: NodeJS.ProcessEnv;
+	readonly credentialAdvisory?: string;
 	readonly route: {
 		readonly provider?: string;
 		readonly profile?: string;
@@ -381,7 +383,6 @@ export interface LaunchPlan {
 	readonly sandbox: {
 		readonly mode?: string;
 		readonly network?: string;
-		readonly unresolved?: true;
 		readonly agentFsRequested: boolean;
 		readonly nonoRequested: boolean;
 		readonly reexecPossible: boolean;

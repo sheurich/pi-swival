@@ -8,9 +8,9 @@ AgentFS does not provide host-read confidentiality or provider-process egress co
 
 ## Ordinary delegation
 
-Set `sandbox: agentfs` in the agent definition or `sandbox = "agentfs"` in your Swival user configuration. Swival itself no longer accepts that setting. For Swival 1.9.8, pi-swival starts AgentFS and grants writes to `cwd`, explicit `--add-dir` paths, and scratch for reports. Use the same path for `cwd` and `baseDir`. Set additional write grants in the agent definition or with `addDirOverride`; global `allowed_dirs` do not grant AgentFS writes.
+Set `sandbox: agentfs` in the agent definition. Move an inherited `sandbox = "agentfs"` setting into the agent; pi-swival refuses the run until the sandbox is explicit. For Swival 1.9.8, pi-swival starts AgentFS and grants writes to `cwd`, explicit `--add-dir` paths, and scratch for reports. Use the same path for `cwd` and `baseDir`. Set additional write grants in the agent definition or with `addDirOverride`; global `allowed_dirs` do not grant AgentFS writes.
 
-Set session options in the agent definition or pass them from the tool. Move legacy `sandbox_session` and `sandbox_auto_session` settings out of Swival user configuration. AgentFS delegation refuses `network = "none"`; that setting requires Swival's nono sandbox.
+Set session options in the agent definition or pass them from the tool. Move legacy `sandbox_session` and `sandbox_auto_session` settings out of Swival user configuration. If your Swival configuration specifies `network`, set the same policy explicitly for the AgentFS run. Offline runs require `sandbox: nono` with `network: none`, not AgentFS.
 
 Use a disposable `cwd` for write exploration. A fresh session (`noSandboxAutoSession: true`) does not change the write grant. Parallel writable tasks need separate worktrees. Only agents with both `files: none` and `commands: none` may share a `cwd`.
 

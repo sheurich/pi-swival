@@ -55,7 +55,7 @@ export {
 	resolveAgentBaseDir, resolveDispatchCwd, unknownAgentMessage,
 } from "./args.js";
 export {
-	readConfiguredAllowedDirsRo, resolveEffectiveProviderTimeout, resolveLinkedWorktreeCommonGitDir,
+	resolveEffectiveProviderTimeout, resolveLinkedWorktreeCommonGitDir,
 	resolveSwivalChildEnv, resolveSwivalReviewEnv,
 } from "./child-env.js";
 export { compareSemver, parseEffectiveProviderTimeout, parseSemver, readAnthropicAuthToken } from "./paths.js";

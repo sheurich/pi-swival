@@ -505,15 +505,18 @@ export async function runSingleSwival(
 	// Attach our internal trace-dir override only if the caller hasn't already
 	// requested one (overrides.traceDir outranks us; mostly useful for tests).
 	try {
-		const swivalPlan = planSwivalLaunch(agent, task, reportPath, runCwd, {
-			...overrides,
-			traceDir: overrides.traceDir ?? traceDir,
-			installedSwivalVersion: overrides.installedSwivalVersion ?? versionCheck.installedVersion,
-		});
+		let plan: LaunchPlan;
 		let externalPlan: LaunchPlan | undefined;
-		try { externalPlan = externalAgentfsLaunch(swivalPlan, versionCheck.installedVersion, tmpDir, os.homedir()); }
-		catch (error) { return failedResult(agent, agentName, task, (error as Error).message); }
-		const plan = externalPlan ?? swivalPlan;
+		try {
+			const swivalPlan = planSwivalLaunch(agent, task, reportPath, runCwd, {
+				...overrides,
+				traceDir: overrides.traceDir ?? traceDir,
+				installedSwivalVersion: overrides.installedSwivalVersion ?? versionCheck.installedVersion,
+			});
+			externalPlan = externalAgentfsLaunch(swivalPlan, versionCheck.installedVersion, tmpDir, os.homedir());
+			plan = externalPlan ?? swivalPlan;
+		} catch (error) { return failedResult(agent, agentName, task, (error as Error).message); }
+		if (plan.credentialAdvisory) pushStderr(plan.credentialAdvisory);
 		const childEnv = externalPlan?.env ?? resolveSwivalEvidenceEnv(plan.sandbox, tmpDir, plan.env ?? process.env) ?? plan.env;
 		const outcome = await new Promise<{ exitCode: number; groupVerified: boolean }>((resolve) => {
 			const proc = spawn(plan.executable, plan.argv, {
@@ -677,6 +680,7 @@ export async function runSingleSwival(
 		if (terminalReason) {
 			current.reason = terminalReason;
 			current.errorMessage ??= terminalReason.text;
+			if (plan.credentialAdvisory) current.errorMessage += `\n${plan.credentialAdvisory}`;
 		}
 		// Success states leave `reason` undefined on purpose: status and reason are orthogonal.
 		return current;
@@ -744,6 +748,7 @@ export async function runSingleSwivalAsync(
 		try {
 			stdoutFd = fs.openSync(stdoutFile, "w");
 			stderrFd = fs.openSync(stderrFile, "w");
+			if (plan.credentialAdvisory) fs.writeSync(stderrFd, `${plan.credentialAdvisory}\n`);
 			const executable = externalPlan ? ["--agentfs-executable", plan.executable] : [];
 			proc = spawn(process.execPath, [ASYNC_RUNNER_PATH, "--scratch-dir", scratch.path, ...executable, artifactDir, ...plan.argv], {
 				cwd: plan.cwd,

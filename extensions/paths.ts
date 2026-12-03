@@ -95,6 +95,7 @@ export async function pathIsWithin(location: string, root: string): Promise<bool
 export interface SafeReadOptions {
 	/** Reject group/world-writable files (mode & 0o022). */
 	requirePrivatePerms?: boolean;
+	allowEmpty?: boolean;
 }
 
 /**
@@ -109,12 +110,12 @@ export function readSafeRegularBytes(filePath: string, maxBytes: number, options
 		const flags = constants.O_RDONLY | constants.O_NOFOLLOW | (constants.O_NONBLOCK ?? 0);
 		fd = openSync(filePath, flags);
 		const stat = fstatSync(fd);
-		if (!stat.isFile() || stat.nlink !== 1 || stat.size <= 0 || stat.size > maxBytes) return undefined;
+		if (!stat.isFile() || stat.nlink !== 1 || (!options.allowEmpty && stat.size === 0) || stat.size > maxBytes) return undefined;
 		if (typeof process.getuid === "function" && stat.uid !== process.getuid()) return undefined;
 		if (options.requirePrivatePerms && (stat.mode & 0o022) !== 0) return undefined;
 		const buffer = Buffer.alloc(stat.size);
 		const bytesRead = readSync(fd, buffer, 0, stat.size, 0);
-		return buffer.subarray(0, bytesRead);
+		return bytesRead === stat.size ? buffer : undefined;
 	} catch {
 		return undefined;
 	} finally {

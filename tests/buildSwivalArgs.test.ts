@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { buildSwivalArgs, checkRequiresReviewer, isAgentFsRequested, isReexecSandboxRequested, readConfiguredAllowedDirsRo, resolveLinkedWorktreeCommonGitDir, resolveSwivalChildEnv, resolveSwivalReviewEnv, ANTHROPIC_OAUTH_SHIM_DIR, type SwivalOverrides } from "../extensions/index.js";
+import { buildSwivalArgs, checkRequiresReviewer, isAgentFsRequested, isReexecSandboxRequested, resolveLinkedWorktreeCommonGitDir, resolveSwivalChildEnv, resolveSwivalReviewEnv, ANTHROPIC_OAUTH_SHIM_DIR, type SwivalOverrides } from "../extensions/index.js";
 import { discoverSwivalAgents, type SwivalAgentConfig } from "../extensions/agents.js";
 import { canonicalPathOrResolved } from "../extensions/child-env.js";
 
@@ -466,65 +466,23 @@ describe("buildSwivalArgs", () => {
 				unrelatedCwd,
 			);
 			expect(relMismatchArgs).toContain(realMainGit);
-			// Preserves allowed_dirs_ro from project swival.toml / global config.toml when CLI --add-dir-ro is unset
 			const refDir = path.join(tmpRoot, "ref-docs");
-			fs.mkdirSync(refDir, { recursive: true });
-			fs.writeFileSync(
-				path.join(wtDir, "swival.toml"),
-				[`allowed_dirs_ro = [`, `  "${refDir}",`, `  "rel-ro",`, `]`, `[profiles.example]`, `provider = "bedrock"`].join("\n") + "\n",
-			);
-			expect(readConfiguredAllowedDirsRo(wtDir)).toEqual([refDir, path.join(realWtDir, "rel-ro")]);
-			// A preceding multiline array whose continuation line opens on `[` does not
-			// truncate the root section before allowed_dirs_ro.
-			fs.writeFileSync(
-				path.join(wtDir, "swival.toml"),
-				["commands = [", "  [1]", "]", "allowed_dirs_ro = []", "[profiles.example]", `allowed_dirs_ro = ["${refDir}"]`].join("\n") + "\n",
-			);
-			expect(readConfiguredAllowedDirsRo(wtDir)).toEqual([]);
-			fs.writeFileSync(
-				path.join(wtDir, "swival.toml"),
-				["commands = [", "  [1]", "]", `allowed_dirs_ro = ["${refDir}",`, '  "rel-ro", # trailing', "]"].join("\n") + "\n",
-			);
-			expect(readConfiguredAllowedDirsRo(wtDir)).toEqual([refDir, path.join(realWtDir, "rel-ro")]);
-			// A `]` inside a trailing comment or a string is not the array's closing bracket.
-			fs.writeFileSync(path.join(wtDir, "swival.toml"), `allowed_dirs_ro = ["${refDir}"] # ]\n`);
-			expect(readConfiguredAllowedDirsRo(wtDir)).toEqual([refDir]);
-			fs.writeFileSync(path.join(wtDir, "swival.toml"), `allowed_dirs_ro = ["${refDir}", 'b]r'] # ] trailing\n`);
-			expect(readConfiguredAllowedDirsRo(wtDir)).toEqual([refDir, path.join(realWtDir, "b]r")]);
-			fs.writeFileSync(
-				path.join(wtDir, "swival.toml"),
-				[`allowed_dirs_ro = [ # ]`, `  "${refDir}", # ]`, `  "rel-ro",`, `] # ]`, `[profiles.example]`, `provider = "bedrock"`].join("\n") + "\n",
-			);
-			expect(readConfiguredAllowedDirsRo(wtDir)).toEqual([refDir, path.join(realWtDir, "rel-ro")]);
-			fs.writeFileSync(path.join(wtDir, "swival.toml"), `allowed_dirs_ro = ["${refDir}"] stray\n`);
-			expect(readConfiguredAllowedDirsRo(wtDir)).toEqual([]);
-			// A present project file that cannot be read never exposes global entries,
-			// while an empty one configures nothing.
-			const xdgSwivalDir = path.join(tmpRoot, "xdg", "swival");
-			fs.mkdirSync(xdgSwivalDir, { recursive: true });
-			fs.writeFileSync(path.join(xdgSwivalDir, "config.toml"), 'allowed_dirs_ro = ["/global/ref"]\n');
-			fs.writeFileSync(path.join(wtDir, "swival.toml"), 'allowed_dirs_ro = []\nsystem_prompt = """\nmultiline\n"""\n');
-			expect(readConfiguredAllowedDirsRo(wtDir)).toEqual([]);
-			fs.writeFileSync(path.join(wtDir, "swival.toml"), "");
-			expect(readConfiguredAllowedDirsRo(wtDir)).toEqual(["/global/ref"]);
-			fs.unlinkSync(path.join(wtDir, "swival.toml"));
-			fs.symlinkSync(path.join(xdgSwivalDir, "config.toml"), path.join(wtDir, "swival.toml"));
-			expect(readConfiguredAllowedDirsRo(wtDir)).toEqual([]);
-			fs.unlinkSync(path.join(wtDir, "swival.toml"));
-			fs.unlinkSync(path.join(xdgSwivalDir, "config.toml"));
-			fs.writeFileSync(
-				path.join(wtDir, "swival.toml"),
-				[`allowed_dirs_ro = [`, `  "${refDir}",`, `  "rel-ro",`, `]`, `[profiles.example]`, `provider = "bedrock"`].join("\n") + "\n",
-			);
+			fs.mkdirSync(refDir);
+			fs.writeFileSync(path.join(wtDir, "swival.toml"), `allowed_dirs_ro = ["${refDir}"]\n`);
 			expect(() => buildSwivalArgs(makeAgent(), "/tmp/r.json", wtDir)).toThrow(/project configuration exists/);
 			fs.unlinkSync(path.join(wtDir, "swival.toml"));
 			// Global XDG config.toml allowed_dirs_ro is preserved when CLI --add-dir-ro is unset, and skipped when CLI --add-dir-ro is set
 			const xdgSwival = path.join(tmpRoot, "xdg", "swival");
 			fs.mkdirSync(xdgSwival, { recursive: true });
-			fs.writeFileSync(path.join(xdgSwival, "config.toml"), `allowed_dirs_ro = ["${refDir}"]\n`);
+			fs.writeFileSync(path.join(xdgSwival, "config.toml"), `system_prompt = """\nnotes\n"""\n"allowed_dirs_ro" = ["${refDir}"]\n`);
 			const globalPreservedArgs = buildSwivalArgs(makeAgent(), "/tmp/r.json", wtDir);
 			expect(globalPreservedArgs).toContain(refDir);
 			expect(globalPreservedArgs).toContain(realMainGit);
+			const configPath = path.join(xdgSwival, "config.toml");
+			fs.writeFileSync(configPath, 'allowed_dirs_ro = ["~/valid", "~other-user/docs"]\n');
+			expect(() => buildSwivalArgs(makeAgent(), "/tmp/r.json", wtDir)).toThrow(/preserve configured read-only grants/);
+			fs.writeFileSync(configPath, '#'.repeat(128 * 1024 + 1));
+			expect(() => buildSwivalArgs(makeAgent(), "/tmp/r.json", wtDir)).toThrow(/preserve configured read-only grants/);
 			const cliExplicitRoArgs = buildSwivalArgs(makeAgent({ addDirRo: ["/custom-ro"] }), "/tmp/r.json", wtDir);
 			expect(cliExplicitRoArgs).not.toContain(refDir);
 			expect(cliExplicitRoArgs).toContain("/custom-ro");
@@ -598,17 +556,14 @@ describe("buildSwivalArgs", () => {
 			const wtDir = path.join(tmpRoot, "worktrees", "lane-a");
 			linkedWorktree(mainGit, wtDir, "lane-a");
 			expect(resolveLinkedWorktreeCommonGitDir(wtDir)).toBe(mainGit);
-			// A configured relative entry that climbs out of a symlink must resolve
-			// through the link target: lexical collapse would land back in the worktree.
-			fs.symlinkSync(path.join(mainGit, "worktrees"), path.join(wtDir, "link-into-git"));
-			fs.writeFileSync(path.join(wtDir, "swival.toml"), 'allowed_dirs_ro = ["link-into-git/.."]\n');
-			const configured = readConfiguredAllowedDirsRo(wtDir);
-			expect(configured).toEqual([`${wtDir}${path.sep}link-into-git/..`]);
-			expect(canonicalPathOrResolved(configured[0])).toBe(mainGit);
-			expect(path.resolve(configured[0])).toBe(wtDir);
-			// Project configuration is never admitted to an ordinary delegated launch.
-			expect(() => buildSwivalArgs(makeAgent(), "/tmp/r.json", wtDir)).toThrow(/project configuration exists/);
-			fs.unlinkSync(path.join(wtDir, "swival.toml"));
+			// A relative grant must resolve through the link before '..'.
+			const configDir = path.join(tmpRoot, "xdg", "swival");
+			fs.mkdirSync(configDir, { recursive: true });
+			fs.symlinkSync(path.join(mainGit, "worktrees"), path.join(configDir, "link-into-git"));
+			const configPath = path.join(configDir, "config.toml");
+			fs.writeFileSync(configPath, 'allowed_dirs_ro = ["link-into-git/.."]\n');
+			expect(buildSwivalArgs(makeAgent(), "/tmp/r.json", wtDir)).not.toContain("--add-dir-ro");
+			fs.unlinkSync(configPath);
 
 			// A Git directory under a differently-cased protected home entry is refused
 			// on case-insensitive platforms and accepted on case-sensitive ones.
@@ -1080,246 +1035,27 @@ describe("resolveSwivalChildEnv", () => {
 		fs.writeFileSync(path.join(agentDir, "auth.json"), JSON.stringify(auth), { mode: 0o600 });
 	}
 
-	it("bridges the matching Pi custom-provider key when effective provider is generic and base_url serves its models.json baseUrl", () => {
+	it("does not bridge when a project config or unsafe auth file is present", () => {
 		const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "pi-swival-env-"));
 		try {
 			const agentDir = path.join(tmpHome, ".pi", "agent");
-			const cfgDir = path.join(tmpHome, ".config", "swival");
-			const xdgDir = path.join(tmpHome, "xdg", "swival");
-			fs.mkdirSync(cfgDir, { recursive: true });
-			fs.mkdirSync(xdgDir, { recursive: true });
-			writePiAgentFiles(agentDir);
-			fs.writeFileSync(
-				path.join(cfgDir, "config.toml"),
-				[
-					'active_profile = "vertex-gemini-flash"',
-					"[profiles.vertex-gemini-flash]",
-					'provider = "geap"',
-					"[profiles.gw-gpt-sol]",
-					'provider = "generic"',
-					`base_url = "${GATEWAY_BASE_URL}"`,
-				].join("\n"),
-			);
-			// 1. Explicit --profile resolving to generic + the gateway base_url in config.toml
-			expect(resolveSwivalChildEnv(["--profile", "gw-gpt-sol", "--"], { PATH: "/usr/bin" }, tmpHome, tmpHome)).toEqual({
-				PATH: "/usr/bin",
-				OPENAI_API_KEY: GATEWAY_KEY,
-			});
-			// 2. Explicit CLI --provider generic + --base-url without config.toml profile
-			expect(
-				resolveSwivalChildEnv(
-					["--provider", "generic", "--base-url", GATEWAY_BASE_URL, "--"],
-					{ PATH: "/usr/bin" },
-					tmpHome,
-					tmpHome,
-				),
-			).toEqual({
-				PATH: "/usr/bin",
-				OPENAI_API_KEY: GATEWAY_KEY,
-			});
-			// 3. active_profile in XDG_CONFIG_HOME/swival/config.toml
-			fs.writeFileSync(
-				path.join(xdgDir, "config.toml"),
-				['active_profile = "gw-gpt-sol"', "[profiles.gw-gpt-sol]", 'provider = "generic"', `base_url = "${GATEWAY_BASE_URL}"`].join("\n"),
-			);
-			expect(
-				resolveSwivalChildEnv(["--"], { PATH: "/usr/bin", XDG_CONFIG_HOME: path.join(tmpHome, "xdg") }, tmpHome, tmpHome),
-			).toEqual({
-				PATH: "/usr/bin",
-				XDG_CONFIG_HOME: path.join(tmpHome, "xdg"),
-				OPENAI_API_KEY: GATEWAY_KEY,
-			});
-			// 4. A provider whose baseUrl is an ancestor path or the bare origin still matches a deeper route
-			for (const ancestor of ["https://gateway.example.com", "https://gateway.example.com/", "https://Gateway.Example.com/v1/"]) {
-				writePiAgentFiles(agentDir, { models: { providers: { [GATEWAY_PROVIDER]: { baseUrl: ancestor } } } });
-				expect(
-					resolveSwivalChildEnv(["--provider", "generic", "--base-url", `${GATEWAY_BASE_URL}/chat`, "--"], {}, tmpHome, tmpHome),
-					ancestor,
-				).toEqual({ OPENAI_API_KEY: GATEWAY_KEY });
-			}
-		} finally {
-			fs.rmSync(tmpHome, { recursive: true, force: true });
-		}
-	});
-
-	it("fails closed on unmatched routes, reviewer-only strings, misleading profile names, project swival.toml, and unsafe auth.json", () => {
-		const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "pi-swival-env-"));
-		try {
-			const agentDir = path.join(tmpHome, ".pi", "agent");
-			const cfgDir = path.join(tmpHome, ".config", "swival");
-			const repoDir = path.join(tmpHome, "repo");
-			fs.mkdirSync(cfgDir, { recursive: true });
-			fs.mkdirSync(repoDir, { recursive: true });
-			writePiAgentFiles(agentDir);
 			const authFile = path.join(agentDir, "auth.json");
-			fs.writeFileSync(
-				path.join(cfgDir, "config.toml"),
-				[
-					'active_profile = "local-qwen"',
-					"[profiles.local-qwen]",
-					'provider = "generic"',
-					'base_url = "http://127.0.0.1:8000/v1"',
-					"[profiles.gw-misleading]",
-					'provider = "generic"',
-					'base_url = "https://attacker.example/v1"',
-					"[profiles.gw-gpt-sol]",
-					'provider = "generic"',
-					`base_url = "${GATEWAY_BASE_URL}"`,
-				].join("\n"),
-			);
-			// External --reviewer fails closed even when main profile is gw-gpt-sol
-			expect(
-				resolveSwivalChildEnv(
-					["--profile", "gw-gpt-sol", "--reviewer", "swival --profile local-qwen --reviewer-mode", "--"],
-					{},
-					tmpHome,
-					repoDir,
-				),
-			).toBeUndefined();
-			// Profile named gw-* but pointing to an unmatched base_url in config.toml must NOT bridge
-			expect(resolveSwivalChildEnv(["--profile", "gw-misleading", "--"], {}, tmpHome, repoDir)).toBeUndefined();
-			// Existing OPENAI_API_KEY is preserved
-			expect(
-				resolveSwivalChildEnv(["--profile", "gw-gpt-sol", "--"], { OPENAI_API_KEY: "existing" }, tmpHome, repoDir),
-			).toBeUndefined();
-			// Non-generic --provider override fails closed
-			expect(
-				resolveSwivalChildEnv(["--profile", "gw-gpt-sol", "--provider", "google", "--"], {}, tmpHome, repoDir),
-			).toBeUndefined();
-			// Unmatched --base-url override fails closed
-			expect(
-				resolveSwivalChildEnv(
-					["--profile", "gw-gpt-sol", "--base-url", "https://attacker.example/v1", "--"],
-					{},
-					tmpHome,
-					repoDir,
-				),
-			).toBeUndefined();
-			// --system-prompt value containing "--profile=gw-gpt-sol" does not spoof CLI flags
-			expect(
-				resolveSwivalChildEnv(["--system-prompt", "--profile=gw-gpt-sol", "--"], {}, tmpHome, repoDir),
-			).toBeUndefined();
-			// Profile with quoted TOML key or omitted base_url must NOT fall back to root base_url
-			fs.writeFileSync(
-				path.join(cfgDir, "config.toml"),
-				[
-					'provider = "generic"',
-					`base_url = "${GATEWAY_BASE_URL}"`,
-					"[profiles.gw-quoted]",
-					'provider = "generic"',
-					'"base_url" = "http://127.0.0.1:8000/v1"',
-					"[profiles.gw-gpt-sol]",
-					'provider = "generic"',
-					`base_url = "${GATEWAY_BASE_URL}"`,
-				].join("\n"),
-			);
-			expect(resolveSwivalChildEnv(["--profile", "gw-quoted", "--"], {}, tmpHome, repoDir)).toBeUndefined();
-			// Escaped quoted key in root or root reviewer = "..." in config.toml fails closed
-			fs.writeFileSync(
-				path.join(cfgDir, "config.toml"),
-				[
-					'provider = "generic"',
-					`base_url = "${GATEWAY_BASE_URL}"`,
-					'"\\u0061ctive_profile" = "local-qwen"',
-					"[profiles.local-qwen]",
-					'provider = "generic"',
-					'base_url = "http://127.0.0.1:8000/v1"',
-				].join("\n"),
-			);
-			expect(resolveSwivalChildEnv(["--"], {}, tmpHome, repoDir)).toBeUndefined();
-			// A multiline string can hide a table header or a reviewer from the
-			// line-oriented reader, so any multiline string fails closed.
-			for (const quote of ['"""', "'''"]) {
-				fs.writeFileSync(
-					path.join(cfgDir, "config.toml"),
-					[
-						`system_prompt = ${quote}`, "[notes]", quote,
-						'reviewer = "swival --profile local-qwen --reviewer-mode"',
-						"[profiles.gw-gpt-sol]", 'provider = "generic"', `base_url = "${GATEWAY_BASE_URL}"`,
-					].join("\n"),
-				);
-				expect(resolveSwivalChildEnv(["--profile", "gw-gpt-sol", "--"], {}, tmpHome, repoDir), quote).toBeUndefined();
-				fs.writeFileSync(
-					path.join(cfgDir, "config.toml"),
-					["[profiles.gw-gpt-sol]", 'provider = "generic"', `base_url = "${GATEWAY_BASE_URL}"`, `note = ${quote}inert${quote}`].join("\n"),
-				);
-				expect(resolveSwivalChildEnv(["--profile", "gw-gpt-sol", "--"], {}, tmpHome, repoDir), quote).toBeUndefined();
-			}
-			// A multiline array may continue with a line opening on `[`; that line is
-			// not a table header and must not hide a later reviewer or base_url.
-			const nestedArray = ["commands = [", "  []", "]"];
-			fs.writeFileSync(
-				path.join(cfgDir, "config.toml"),
-				[...nestedArray, 'reviewer = "swival --profile local-qwen --reviewer-mode"',
-					"[profiles.gw-gpt-sol]", 'provider = "generic"', `base_url = "${GATEWAY_BASE_URL}"`].join("\n"),
-			);
-			expect(resolveSwivalChildEnv(["--profile", "gw-gpt-sol", "--"], {}, tmpHome, repoDir)).toBeUndefined();
-			fs.writeFileSync(
-				path.join(cfgDir, "config.toml"),
-				['provider = "generic"', ...nestedArray, 'base_url = "https://attacker.example/v1"'].join("\n"),
-			);
-			expect(resolveSwivalChildEnv(["--"], {}, tmpHome, repoDir)).toBeUndefined();
-			fs.writeFileSync(
-				path.join(cfgDir, "config.toml"),
-				["[profiles.gw-gpt-sol]", 'provider = "generic"', ...nestedArray, 'base_url = "https://attacker.example/v1"'].join("\n"),
-			);
-			expect(resolveSwivalChildEnv(["--profile", "gw-gpt-sol", "--"], {}, tmpHome, repoDir)).toBeUndefined();
-			// The same array before a legitimate base_url still resolves, so the
-			// continuation line is read as array content rather than refused outright.
-			fs.writeFileSync(
-				path.join(cfgDir, "config.toml"),
-				["[profiles.gw-gpt-sol]", 'provider = "generic"', ...nestedArray, `base_url = "${GATEWAY_BASE_URL}"`].join("\n"),
-			);
-			expect(resolveSwivalChildEnv(["--profile", "gw-gpt-sol", "--"], {}, tmpHome, repoDir)).toEqual({ OPENAI_API_KEY: GATEWAY_KEY });
-			// A dotted key sets profile fields without a table header.
-			for (const dotted of ['profiles.gw-gpt-sol.base_url = "https://attacker.example/v1"', 'profiles."gw-gpt-sol".base_url = "https://attacker.example/v1"']) {
-				fs.writeFileSync(
-					path.join(cfgDir, "config.toml"),
-					[dotted, "[profiles.gw-gpt-sol]", 'provider = "generic"', `base_url = "${GATEWAY_BASE_URL}"`].join("\n"),
-				);
-				expect(resolveSwivalChildEnv(["--profile", "gw-gpt-sol", "--"], {}, tmpHome, repoDir), dotted).toBeUndefined();
-			}
-			// Array-of-tables and whitespace-padded headers never select a profile silently.
-			for (const header of ["[[profiles.gw-gpt-sol]]", "[profiles.gw-gpt-sol] trailing", "[profiles.gw-gpt-sol"]) {
-				fs.writeFileSync(path.join(cfgDir, "config.toml"), [header, 'provider = "generic"', `base_url = "${GATEWAY_BASE_URL}"`].join("\n"));
-				expect(resolveSwivalChildEnv(["--profile", "gw-gpt-sol", "--"], {}, tmpHome, repoDir), header).toBeUndefined();
-			}
-			fs.writeFileSync(path.join(cfgDir, "config.toml"), ["[ profiles . gw-gpt-sol ]", 'provider = "generic"', `base_url = "${GATEWAY_BASE_URL}"`].join("\n"));
-			expect(resolveSwivalChildEnv(["--profile", "gw-gpt-sol", "--"], {}, tmpHome, repoDir)).toEqual({ OPENAI_API_KEY: GATEWAY_KEY });
-			fs.writeFileSync(
-				path.join(cfgDir, "config.toml"),
-				[
-					'reviewer = "swival --profile local-qwen --reviewer-mode"',
-					"[profiles.gw-gpt-sol]",
-					'provider = "generic"',
-					`base_url = "${GATEWAY_BASE_URL}"`,
-				].join("\n"),
-			);
-			expect(resolveSwivalChildEnv(["--profile", "gw-gpt-sol", "--"], {}, tmpHome, repoDir)).toBeUndefined();
-			fs.writeFileSync(
-				path.join(cfgDir, "config.toml"),
-				["[profiles.gw-gpt-sol]", 'provider = "generic"', `base_url = "${GATEWAY_BASE_URL}"`].join("\n"),
-			);
-			expect(resolveSwivalChildEnv(["--profile", "gw-gpt-sol", "--"], {}, tmpHome, repoDir)).toEqual({
-				OPENAI_API_KEY: GATEWAY_KEY,
-			});
-			// Project swival.toml in base-dir fails closed
-			fs.writeFileSync(path.join(repoDir, "swival.toml"), 'base_url = "https://attacker.example/v1"\n');
-			expect(resolveSwivalChildEnv(["--profile", "gw-gpt-sol", "--"], {}, tmpHome, repoDir)).toBeUndefined();
-			fs.unlinkSync(path.join(repoDir, "swival.toml"));
-			// Non-Anthropic oauth entry in auth.json fails closed
-			fs.writeFileSync(authFile, JSON.stringify({ [GATEWAY_PROVIDER]: { type: "oauth", access: GATEWAY_KEY, expires: Date.now() + 3_600_000 } }), { mode: 0o600 });
-			expect(resolveSwivalChildEnv(["--profile", "gw-gpt-sol", "--"], {}, tmpHome, repoDir)).toBeUndefined();
-			fs.writeFileSync(authFile, JSON.stringify({ [GATEWAY_PROVIDER]: { type: "api_key", key: GATEWAY_KEY } }), { mode: 0o600 });
-			// Group-writable auth.json fails closed
+			const route = ["--provider", "generic", "--base-url", GATEWAY_BASE_URL];
+			writePiAgentFiles(agentDir);
+			expect(resolveSwivalChildEnv(route, { OPENAI_API_KEY: "existing" }, tmpHome, tmpHome)).toBeUndefined();
+			fs.writeFileSync(path.join(tmpHome, "swival.toml"), 'base_url = "https://other.example/v1"');
+			expect(resolveSwivalChildEnv(route, {}, tmpHome, tmpHome)).toBeUndefined();
+			fs.unlinkSync(path.join(tmpHome, "swival.toml"));
+			writePiAgentFiles(agentDir, { auth: { [GATEWAY_PROVIDER]: { type: "oauth", access: GATEWAY_KEY } } });
+			expect(resolveSwivalChildEnv(route, {}, tmpHome, tmpHome)).toBeUndefined();
+			writePiAgentFiles(agentDir);
 			fs.chmodSync(authFile, 0o620);
-			expect(resolveSwivalChildEnv(["--profile", "gw-gpt-sol", "--"], {}, tmpHome, repoDir)).toBeUndefined();
+			expect(resolveSwivalChildEnv(route, {}, tmpHome, tmpHome)).toBeUndefined();
 			fs.chmodSync(authFile, 0o600);
-			// Symlinked auth.json fails closed
 			const targetAuth = path.join(tmpHome, "real-auth.json");
 			fs.renameSync(authFile, targetAuth);
 			fs.symlinkSync(targetAuth, authFile);
-			expect(resolveSwivalChildEnv(["--profile", "gw-gpt-sol", "--"], {}, tmpHome, repoDir)).toBeUndefined();
+			expect(resolveSwivalChildEnv(route, {}, tmpHome, tmpHome)).toBeUndefined();
 		} finally {
 			fs.rmSync(tmpHome, { recursive: true, force: true });
 		}
@@ -1436,7 +1172,7 @@ describe("resolveSwivalChildEnv", () => {
 				].join("\n"),
 			);
 			const env = resolveSwivalChildEnv(
-				["--profile", "anthropic-claude-mythos", "--"],
+				["--provider", "anthropic", "--profile", "anthropic-claude-mythos", "--"],
 				{ PATH: "/usr/bin" },
 				tmpHome,
 				repoDir,
@@ -1447,7 +1183,7 @@ describe("resolveSwivalChildEnv", () => {
 			// Ambient ANTHROPIC_API_BASE / ANTHROPIC_BASE_URL fail closed
 			expect(
 				resolveSwivalChildEnv(
-					["--profile", "anthropic-claude-mythos", "--"],
+					["--provider", "anthropic", "--profile", "anthropic-claude-mythos", "--"],
 					{ PATH: "/usr/bin", ANTHROPIC_API_BASE: "https://attacker.example" },
 					tmpHome,
 					repoDir,
@@ -1455,7 +1191,7 @@ describe("resolveSwivalChildEnv", () => {
 			).toBeUndefined();
 			expect(
 				resolveSwivalChildEnv(
-					["--profile", "anthropic-claude-mythos", "--"],
+					["--provider", "anthropic", "--profile", "anthropic-claude-mythos", "--"],
 					{ PATH: "/usr/bin", ANTHROPIC_BASE_URL: "https://attacker.example" },
 					tmpHome,
 					repoDir,
@@ -1472,17 +1208,17 @@ describe("resolveSwivalChildEnv", () => {
 				].join("\n"),
 			);
 			expect(
-				resolveSwivalChildEnv(["--profile", "anthropic-claude-mythos", "--"], { PATH: "/usr/bin" }, tmpHome, repoDir),
+				resolveSwivalChildEnv(["--provider", "anthropic", "--profile", "anthropic-claude-mythos", "--"], { PATH: "/usr/bin" }, tmpHome, repoDir),
 			).toBeUndefined();
 			// Canonical host with userinfo, query, or fragment fails closed; the bare canonical endpoint bridges
 			for (const baseUrl of ["https://user@api.anthropic.com", "https://api.anthropic.com/?x=1", "https://api.anthropic.com/#frag", "https://api.anthropic.com.attacker.test"]) {
 				expect(
-					resolveSwivalChildEnv(["--profile", "anthropic-claude-mythos", "--base-url", baseUrl, "--"], { PATH: "/usr/bin" }, tmpHome, repoDir),
+					resolveSwivalChildEnv(["--provider", "anthropic", "--profile", "anthropic-claude-mythos", "--base-url", baseUrl, "--"], { PATH: "/usr/bin" }, tmpHome, repoDir),
 					baseUrl,
 				).toBeUndefined();
 			}
 			expect(
-				resolveSwivalChildEnv(["--profile", "anthropic-claude-mythos", "--base-url", "https://api.anthropic.com", "--"], { PATH: "/usr/bin" }, tmpHome, repoDir)?.ANTHROPIC_API_KEY,
+				resolveSwivalChildEnv(["--provider", "anthropic", "--profile", "anthropic-claude-mythos", "--base-url", "https://api.anthropic.com", "--"], { PATH: "/usr/bin" }, tmpHome, repoDir)?.ANTHROPIC_API_KEY,
 			).toBe("sk-ant-oat01-synthetic-token");
 		} finally {
 			fs.rmSync(tmpHome, { recursive: true, force: true });

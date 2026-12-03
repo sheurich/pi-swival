@@ -87,9 +87,21 @@ api_key = "unused"
 
 A per-profile `api_key` is fine here because the profile also sets `provider = "generic"`. `lmstudio` and `llamacpp` discover the loaded model themselves and need no key.
 
+### Provider credentials for Pi delegation
+
+Named and active profiles still select Swival's provider, model, and native credentials. Pi does not copy credentials from its store based on an inherited route. For a Pi custom provider, set `provider: generic` and the matching HTTPS `baseUrl` in the agent or use the corresponding tool overrides.
+
+For Pi's Anthropic credential, set `provider: anthropic`. Omit `baseUrl` to use the official default only if the root, named profile, and active profile do not specify an endpoint. Otherwise, set the official endpoint explicitly or use Swival-native credentials.
+
+Pi does not bridge credentials for external reviewers, ACP profiles, REPL sessions, or routes with configured API keys. If a decision model may be active, use Swival-native credentials or pass `--no-decisions` in `extraArgs`.
+
+Provider timeout diagnostics use an explicit option or Swival's report. Without either, the timeout is unknown.
+
 ### File-access defaults
 
 Swival's builtin file tools default to the base directory, while command execution defaults to `--commands all` unless restricted. Leave `yolo = true` unset unless unrestricted file access is intended, and scope access with `--add-dir` / `--add-dir-ro`. On macOS, AgentFS `--allow <base-dir>` leaves base-directory writes write-through (see [AgentFS platform behavior](./agentfs.md)); use distinct disposable directories or worktrees for parallel writable tasks.
+
+For ordinary Pi delegation, select non-builtin sandboxes explicitly. Use `sandbox: nono` for an inherited `network = "none"`. For linked worktrees, Pi appends the verified shared Git directory only when it can preserve the existing read-only grants. If it cannot verify those grants, set the full list with `addDirRo` in a trusted agent.
 
 ## Native audit prerequisites
 
