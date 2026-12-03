@@ -19,21 +19,13 @@ describe("native CLI launch contract", () => {
 		}
 		expect(args).toEqual(expect.arrayContaining(["--sandbox", "builtin", "--network", "provider-only", "--commands", "none", "--files", "some"]));
 		expect(args).not.toContain("--add-dir"); expect(args).not.toContain("--sandbox-session");
-		const outer = (native as any).buildNativeAgentfsArgs;
-		expect(outer).toBeTypeOf("function");
-		expect(outer("/trusted/swival", "/owned/snapshot", "/owned/home/auth", "native-123", args)).toEqual([
-			"run", "--no-default-allows", "--allow", "/owned/snapshot", "--allow", "/owned/home/auth",
-			"--session", "native-123", "--", "/trusted/swival", ...args,
-		]);
 	});
 	it.each([null, "https://openrouter.ai/api/v1", "http://127.0.0.1:8444/v1"])(
-		"keeps API route endpoint %s and grants no auth directory", (endpoint) => {
+		"preserves API route endpoint %s", (endpoint) => {
 			const args = native.buildNativeAuditArgs("/owned/snapshot", { provider: "openrouter", model: "example/concrete", endpoint, options: {} },
 				{ paths: [], all: true, workers: 1, patchMaxTurns: 5 });
 			expect(args.includes("--base-url")).toBe(endpoint !== null);
 			if (endpoint) expect(args[args.indexOf("--base-url") + 1]).toBe(endpoint);
-			expect(native.buildNativeAgentfsArgs("/trusted/swival", "/owned/snapshot", undefined as any, "native-123", args))
-				.toEqual(["run", "--no-default-allows", "--allow", "/owned/snapshot", "--session", "native-123", "--", "/trusted/swival", ...args]);
 		});
 	it("forwards only selected credentials and gives preflight presence markers", () => {
 		const input = { HOME: "/synthetic/home", CHATGPT_TOKEN_DIR: "/synthetic/auth", CHATGPT_API_KEY: "synthetic-chatgpt",

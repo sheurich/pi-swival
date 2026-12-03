@@ -34,16 +34,15 @@ export function completeNativeFixture(root: string, stateOverride: Record<string
 	const state = { scope, reviewed_files: ["code.py"], candidate_files: ["code.py"], deep_reviewed_files: ["code.py"],
 		phase: "done", truncated_files: {}, metrics: {}, artifact_state: {}, proposed_findings: [], verification_state: {}, verified_findings: [], ...stateOverride };
 	const command = "/audit --all --workers 1 --patch-max-turns 5";
-	const session = "native-" + "1".repeat(32);
 	const stateDir = path.join(root, "evidence", "native-state", "abc12345"); fs.mkdirSync(stateDir, { recursive: true });
 	const write = (relative: string, value: unknown) => fs.writeFileSync(path.join(root, relative), JSON.stringify(value));
-	write("manifest.json", { snapshotCommit: scope.commit, files: scope.tracked_files, sandbox: "agentfs", session, scope, route, audit: { all: true }, command });
-	write("completed.json", { exitCode: 0, exitedAt: new Date().toISOString(), shutdown: "verified", boundary: "agentfs-cli" });
+	write("manifest.json", { snapshotCommit: scope.commit, files: scope.tracked_files, sandbox: "builtin", scope, route, audit: { all: true }, command });
+	write("completed.json", { exitCode: 0, exitedAt: new Date().toISOString(), shutdown: "verified" });
 	write("evidence/native-state/abc12345/state.json", state);
 	write("evidence/native-cli-report.json", { version: 1, task: command, provider: route.provider, model: route.model,
 		settings: { commands: "none", files: "some", instructions_status: "disabled", skills_discovered: [] }, network: "provider-only",
 		sandbox: { mode: "builtin" }, result: { outcome: "success", exit_code: 0, answer: "Native source-only result" } });
 	write("diagnostics.json", { closed: true, bytes: 123, expansionFailures: 0, ambiguous: false,
 		authPersistenceFailure: false, adjudicationFailure: false, adjudicationRepairFailure: false });
-	return { state, scope, route, write, stateDir, command, session };
+	return { state, scope, route, write, stateDir, command };
 }

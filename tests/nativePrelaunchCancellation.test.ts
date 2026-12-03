@@ -27,10 +27,10 @@ it("refuses spawn when aborted inside the last asynchronous runtime-path check",
 	const source = fixtureRepository(root);
 	const bin = path.join(root, "bin"); fs.mkdirSync(bin);
 	const python = path.join(bin, "python"); const cli = path.join(bin, "swival");
-	const agentfs = path.join(bin, "agentfs"); const nono = path.join(bin, "nono");
-	for (const executable of [python, cli, agentfs, nono]) fs.writeFileSync(executable, `#!${python}\n`, { mode: 0o700 });
+	const nono = path.join(bin, "nono");
+	for (const executable of [python, cli, nono]) fs.writeFileSync(executable, `#!${python}\n`, { mode: 0o700 });
 	const home = path.join(root, "home"); fs.mkdirSync(home);
-	const runtime = { ...captureNativeRuntime(), python, cli, agentfs, nono, environment: { HOME: home },
+	const runtime = { ...captureNativeRuntime(), python, cli, nono, environment: { HOME: home },
 		searchPath: ["/usr/bin", "/bin"].join(path.delimiter) };
 	const route = { version: 2, runtime: { swival: "1.9.8", litellm: "1.111.1" }, provider: "openrouter",
 		model: "example/concrete", endpoint: null, profile: null, reasoningEffort: null, options: {},
@@ -39,7 +39,7 @@ it("refuses spawn when aborted inside the last asynchronous runtime-path check",
 	const actualChild = await vi.importActual<typeof import("node:child_process")>("node:child_process");
 	vi.mocked(execFile).mockImplementation(((exe: string, args: string[], options: any, callback: any) => {
 		if (exe === fs.realpathSync(runtime.git!)) return actualChild.execFile(exe, args, options, callback);
-		const output = exe === python ? JSON.stringify(route) : args[0] === "--version" && exe === agentfs ? "agentfs 0.6.4" : "";
+		const output = exe === python ? JSON.stringify(route) : "";
 		queueMicrotask(() => callback(null, options.encoding === "buffer" ? Buffer.from(output) : output, ""));
 		return { stdin: { on() {}, end() {} } };
 	}) as typeof execFile);
@@ -71,7 +71,7 @@ it("refuses spawn when aborted inside the last asynchronous runtime-path check",
 	expect(fs.existsSync(artifacts), "cancelled preparation is cleaned before settling").toBe(false);
 }, 15_000);
 
-// Bedrock and Vertex run a host credential CLI before AgentFS exists. The
+// Bedrock and Vertex run a host credential CLI before the native worker starts. The
 // credential bridge reports every callback failure as unavailable, so a
 // cancellation inside the callback must still surface as cancellation.
 it.each((["bedrock", "geap"] as const).flatMap((provider) =>
@@ -82,13 +82,13 @@ it.each((["bedrock", "geap"] as const).flatMap((provider) =>
 		const bin = path.join(root, "bin"); fs.mkdirSync(bin);
 		const tool = provider === "bedrock" ? "aws" : "gcloud";
 		const python = path.join(bin, "python"); const cli = path.join(bin, "swival");
-		const agentfs = path.join(bin, "agentfs"); const nono = path.join(bin, "nono"); const credentialCli = path.join(bin, tool);
-		for (const executable of [python, cli, agentfs, nono, credentialCli]) fs.writeFileSync(executable, `#!${python}\n`, { mode: 0o700 });
+		const nono = path.join(bin, "nono"); const credentialCli = path.join(bin, tool);
+		for (const executable of [python, cli, nono, credentialCli]) fs.writeFileSync(executable, `#!${python}\n`, { mode: 0o700 });
 		const home = path.join(root, "home");
 		const stateRoot = provider === "bedrock" ? path.join(home, ".aws") : path.join(home, ".config", "gcloud");
 		fs.mkdirSync(stateRoot, { recursive: true });
 		fs.writeFileSync(path.join(stateRoot, "entry"), "# inert\n");
-		const runtime = { ...captureNativeRuntime(), python, cli, agentfs, nono, environment: { HOME: home },
+		const runtime = { ...captureNativeRuntime(), python, cli, nono, environment: { HOME: home },
 			searchPath: [bin, "/usr/bin", "/bin"].join(path.delimiter) };
 		const route = { version: 2, runtime: { swival: "1.9.8", litellm: "1.111.1" }, provider, model: "concrete-model",
 			endpoint: provider === "bedrock" ? "us-east-2" : null, profile: null, reasoningEffort: null, options: {},

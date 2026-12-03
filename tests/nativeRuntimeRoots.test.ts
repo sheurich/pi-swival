@@ -8,14 +8,10 @@ import { fixtureGit, fixtureRepository, nativeScratch } from "./nativeFixtures.j
 import { nativeTestPython } from "./nativePython.js";
 
 // Permit real, fixed Git plumbing only. Stop before Python/configuration imports,
-// AgentFS availability checks, or a worker can run; never call a provider.
+// nono availability checks, or a worker can run; never call a provider.
 vi.mock("node:child_process", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("node:child_process")>();
 	return { ...actual, execFile: vi.fn(actual.execFile), spawn: vi.fn() };
-});
-vi.mock("node:crypto", async (importOriginal) => {
-	const actual = await importOriginal<typeof import("node:crypto")>();
-	return { ...actual, randomBytes: () => Buffer.alloc(16, 1) };
 });
 const roots: string[] = [];
 const hostPlatform = process.platform;
@@ -37,13 +33,12 @@ async function fixture() {
 	const bin = path.join(root, "bin"); fs.mkdirSync(bin);
 	const python = path.join(bin, "python");
 	const cli = path.join(bin, "swival");
-	const agentfs = path.join(bin, "agentfs");
 	const nono = path.join(bin, "nono");
-	for (const executable of [python, cli, agentfs, nono]) {
+	for (const executable of [python, cli, nono]) {
 		fs.writeFileSync(executable, `#!${python}\n`, { mode: 0o700 });
 	}
 	const home = path.join(root, "home"); fs.mkdirSync(home);
-	const runtime: NativeRuntime = { ...captureNativeRuntime(), python, cli, agentfs, nono,
+	const runtime: NativeRuntime = { ...captureNativeRuntime(), python, cli, nono,
 		searchPath: ["/usr/bin", "/bin"].join(path.delimiter),
 		environment: { HOME: home, OPENROUTER_API_KEY: "synthetic-presence-only" } };
 	const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
@@ -65,7 +60,7 @@ async function fixture() {
 async function refused(f: Awaited<ReturnType<typeof fixture>>) {
 	const error = await f.start().then(() => undefined, (failure: unknown) => failure);
 	// Check interception first: a later unrelated refusal is not isolation evidence.
-	expect(f.started, "configuration/preflight/AgentFS must not start").toEqual([]);
+	expect(f.started, "configuration or preflight must not start").toEqual([]);
 	expect(spawn).not.toHaveBeenCalled();
 	expect(fs.existsSync(f.artifacts)).toBe(false);
 	expect(String(error)).toMatch(/runtime configuration.*(?:root|source|Git)/i);
@@ -107,7 +102,7 @@ describe("native runtime configuration roots", () => {
 			await refused(f);
 		});
 	it.each((["source", "commonGit", "worktreeGit"] as const).flatMap((root) =>
-		["swival", "config-file", "nono", "agentfs", "agentfs-run"].flatMap((derived) =>
+		["swival", "config-file", "nono"].flatMap((derived) =>
 			["direct", "future", "dangling", "case"].flatMap((alias) =>
 				["default", "explicit"].map((xdg) => [root, derived, alias, xdg] as const)))))(
 		"refuses derived %s %s via %s with %s XDG before preflight on Linux", async (root, derived, alias, xdg) => {
@@ -115,8 +110,7 @@ describe("native runtime configuration roots", () => {
 			const config = path.join(home, xdg === "default" ? ".config" : "operator-config");
 			if (xdg === "explicit") f.runtime.environment!.XDG_CONFIG_HOME = config;
 			const locations: Record<string, string> = { swival: path.join(config, "swival"),
-				"config-file": path.join(config, "swival", "config.toml"), nono: path.join(config, "nono"),
-				agentfs: path.join(home, ".agentfs"), "agentfs-run": path.join(home, ".agentfs", "run") };
+				"config-file": path.join(config, "swival", "config.toml"), nono: path.join(config, "nono") };
 			const location = locations[derived]; fs.mkdirSync(path.dirname(location), { recursive: true });
 			let target = f[root];
 			if (derived === "config-file") {
@@ -138,13 +132,6 @@ describe("native runtime configuration roots", () => {
 		const f = await fixture(); const config = path.join(f.runtime.environment!.HOME!, ".config");
 		fs.mkdirSync(config); fs.symlinkSync(f.root, path.join(config, "nono")); await refused(f);
 	});
-	it.each(["source", "commonGit", "worktreeGit", "ancestor"] as const)(
-		"refuses the generated AgentFS session aliased to %s before preflight", async (root) => {
-			const f = await fixture(); const run = path.join(f.runtime.environment!.HOME!, ".agentfs", "run");
-			fs.mkdirSync(run, { recursive: true });
-			fs.symlinkSync(root === "ancestor" ? f.root : f[root], path.join(run, `native-${"01".repeat(16)}`));
-			await refused(f);
-		});
 	it.each([null, "https://caller.invalid/v1", "http://127.0.0.1:8444/v1"])(
 		"rejects caller baseUrlOverride %s before all execution and artifacts", async (baseUrlOverride) => {
 			const f = await fixture();
@@ -154,12 +141,12 @@ describe("native runtime configuration roots", () => {
 			expect(execFile).not.toHaveBeenCalled(); expect(spawn).not.toHaveBeenCalled();
 			expect(fs.existsSync(f.artifacts)).toBe(false);
 		});
-	it.each(["preflight-config", "preflight-nono", "preflight-agentfs", "preflight-safe", "agentfs-version", "nono-version"])(
+	it.each(["preflight-config", "preflight-nono", "preflight-safe", "nono-version"])(
 		"refuses runtime path retargeting after %s without a native launch", async (stage) => {
 			const f = await fixture(); const home = f.runtime.environment!.HOME!;
 			const config = path.join(home, ".config"); fs.mkdirSync(config);
 			const selected = stage === "preflight-config" ? path.join(config, "swival") :
-				stage === "preflight-agentfs" ? path.join(home, ".agentfs") : path.join(config, "nono");
+				path.join(config, "nono");
 			const safe = path.join(f.root, "trusted-runtime"); fs.mkdirSync(safe); fs.symlinkSync(safe, selected);
 			const original = vi.mocked(execFile).getMockImplementation()!;
 			const probes: string[] = [];
@@ -170,23 +157,22 @@ describe("native runtime configuration roots", () => {
 				if (exe === fs.realpathSync(f.runtime.git!)) return (original as any)(exe, args, options, callback);
 				probes.push(path.basename(exe));
 				const retarget = stage.startsWith("preflight-") ? exe === f.runtime.python :
-					exe === (stage === "agentfs-version" ? f.runtime.agentfs : f.runtime.nono);
+					exe === f.runtime.nono;
 				if (retarget) {
 					const target = stage === "preflight-safe" ? path.join(f.root, "other-runtime") : f.source;
 					if (stage === "preflight-safe") fs.mkdirSync(target);
 					fs.unlinkSync(selected); fs.symlinkSync(target, selected);
 				}
 				if (exe === f.runtime.python) callback(null, JSON.stringify(route));
-				else if (args[0] === "--version") callback(null, Buffer.from("0.6.4"));
+				else if (args[0] === "--version") callback(null, Buffer.from("synthetic nono availability"));
 				else throw new Error("unexpected subsequent native probe");
 				return {};
 			}) as typeof execFile);
 			await expect(f.start()).rejects.toThrow(/runtime configuration.*(?:changed|source|Git)/i);
-			expect(probes).toEqual(stage.startsWith("preflight-") ? ["python"] :
-				stage === "agentfs-version" ? ["python", "agentfs"] : ["python", "agentfs", "nono"]);
+			expect(probes).toEqual(stage.startsWith("preflight-") ? ["python"] : ["python", "nono"]);
 			expect(spawn).not.toHaveBeenCalled(); expect(fs.existsSync(f.artifacts)).toBe(false);
 		});
-	it.each(["regular-config", "swival", "nono", "agentfs"])(
+	it.each(["regular-config", "swival", "nono"])(
 		"accepts trusted external derived path %s without launching", async (derived) => {
 			const f = await fixture(); const home = f.runtime.environment!.HOME!;
 			const config = path.join(home, ".config"); fs.mkdirSync(config);
@@ -194,13 +180,13 @@ describe("native runtime configuration roots", () => {
 				fs.mkdirSync(path.join(config, "swival")); fs.writeFileSync(path.join(config, "swival", "config.toml"), "# inert\n");
 			} else {
 				const safe = path.join(f.root, "operator-runtime"); fs.mkdirSync(safe);
-				fs.symlinkSync(safe, derived === "agentfs" ? path.join(home, ".agentfs") : path.join(config, derived));
+				fs.symlinkSync(safe, path.join(config, derived));
 			}
 			await expect(f.start()).rejects.toThrow("intercepted configuration preflight");
 			expect(f.started).toEqual([f.runtime.python]); expect(spawn).not.toHaveBeenCalled();
 			expect(fs.existsSync(f.artifacts)).toBe(false);
 		});
-	// Bedrock and Vertex routes run host-side `aws` / `gcloud` before AgentFS exists.
+	// Bedrock and Vertex routes run host-side `aws` / `gcloud` before the native worker starts.
 	async function credentialFixture(provider: "bedrock" | "geap") {
 		const f = await fixture(); const home = f.runtime.environment!.HOME!;
 		const bin = path.dirname(f.runtime.python!);
@@ -363,9 +349,9 @@ describe("native runtime configuration roots", () => {
 		Object.assign(f.runtime.environment!, provider === "bedrock"
 			? { AWS_ACCESS_KEY_ID: "synthetic-access", AWS_SECRET_ACCESS_KEY: "synthetic-secret", AWS_SESSION_TOKEN: "synthetic-session" }
 			: { GOOGLE_OAUTH_ACCESS_TOKEN: "synthetic-token" });
-		// The aliased state is never bound or inspected; preparation proceeds to the AgentFS probe.
-		await expect(f.start()).rejects.toThrow(/local agentfs check failed/);
-		expect(f.probes).toEqual(["python", "agentfs"]);
+		// The aliased state is never bound or inspected; preparation proceeds to the nono probe.
+		await expect(f.start()).rejects.toThrow(/local nono check failed/);
+		expect(f.probes).toEqual(["python", "nono"]);
 		expect(spawn).not.toHaveBeenCalled(); expect(fs.existsSync(f.artifacts)).toBe(false);
 	});
 	it.each(["unset", "separate", "aliased"])("accepts an ancestor HOME with %s external configuration", async (kind) => {
@@ -394,9 +380,7 @@ describe("native shim trust boundary before preflight", { timeout: 25_000 }, () 
 
 		const pinnedPython = path.join(fs.realpathSync(path.dirname(nativeTestPython)), path.basename(nativeTestPython));
 		fs.writeFileSync(f.runtime.cli!, `#!${pinnedPython}\n`, { mode: 0o700 });
-		for (const tool of [f.runtime.agentfs!, f.runtime.nono!]) {
-			fs.writeFileSync(tool, "#!/bin/sh\nexit 1\n", { mode: 0o700 });
-		}
+		fs.writeFileSync(f.runtime.nono!, "#!/bin/sh\nexit 1\n", { mode: 0o700 });
 		f.runtime.python = nativeTestPython;
 		const home = f.runtime.environment!.HOME!;
 		fs.mkdirSync(path.join(home, ".config", "swival"), { recursive: true });
@@ -475,7 +459,7 @@ describe("native shim trust boundary before preflight", { timeout: 25_000 }, () 
 				f.source, { audit: {} }, { paths: [], all: true, workers: 1, patchMaxTurns: 5 },
 				f.runtime, f.artifacts, "shim-canonical", 10_000,
 			),
-		).rejects.toThrow(/local agentfs check failed/);
+		).rejects.toThrow(/local nono check failed/);
 
 		expect(vi.mocked(execFile).mock.calls.some(([exe]) => exe === f.pinnedPython)).toBe(true);
 		expect(fs.existsSync(sentinel), "unvalidated launcher sibling shim must never execute").toBe(false);

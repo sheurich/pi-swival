@@ -110,17 +110,8 @@ if ${JSON.stringify(mode)} in ('timeout','wait'):
  signal.signal(signal.SIGTERM, signal.SIG_IGN)
  while True: time.sleep(.05)
 `, { mode: 0o700 });
-	const agentfs = path.join(bin, "agentfs");
-	fs.writeFileSync(agentfs, `#!${selectedPython}
-import os, sys
-if '--version' in sys.argv: print('agentfs 0.6.4')
-elif sys.argv[1] == 'run':
- command = sys.argv[sys.argv.index('--')+1:]
- os.execv(command[0], command)
-else: print('')
-`, { mode: 0o700 });
 	const nono = path.join(bin, "nono"); fs.writeFileSync(nono, `#!${selectedPython}\nprint('synthetic nono availability')\n`, { mode: 0o700 });
-	const runtime = { ...captureNativeRuntime(), python: selectedPython, cli: entry, agentfs, nono,
+	const runtime = { ...captureNativeRuntime(), python: selectedPython, cli: entry, nono,
 		searchPath: (process.env.PATH ?? "").split(path.delimiter).filter(path.isAbsolute).join(path.delimiter),
 		environment: { HOME: home, XDG_CONFIG_HOME: config, TMPDIR: temporary,
 			AGENTFS: "1", SWIVAL_AGENTFS_ACTIVE: "1", PYTHONPATH: "/hostile", NODE_OPTIONS: "hostile", NONO_NO_UPDATE_CHECK: "1" } };
@@ -156,16 +147,30 @@ async function launched(f: ReturnType<typeof fixture>) {
 }
 
 describe("synchronous native CLI lifecycle", () => {
-	it.runIf(process.platform === "darwin").each(["Library", ".agentfs"])(
-		"refuses a source alias in the upstream %s write exception before launch", async (exception) => {
-			const f = fixture();
-			fs.symlinkSync(f.source, path.join(f.runtime.environment.HOME, exception));
-			// AgentFS descendants now fail the cross-platform runtime-path gate;
-			// Library still exercises the Darwin-only built-in write exceptions.
-			await expect(f.start()).rejects.toThrow(exception === ".agentfs" ? /runtime configuration.*source\/Git/i : /built-in writable/);
-			expect(fs.existsSync(f.artifactDir)).toBe(false);
-		}, 20_000);
-	it.each(["git", "python", "cli", "agentfs", "nono"] as const)(
+	it("launches against the committed snapshot without an AgentFS executable", async () => {
+		const f = fixture();
+		const run = await f.start();
+		expect(await run.completion).toMatchObject({ exitCode: 0, shutdown: "verified" });
+		const launch = JSON.parse(fs.readFileSync(path.join(f.artifactDir, "launch.json"), "utf8"));
+		expect(run.proc.spawnfile).toBe(f.runtime.python);
+		expect(launch.args.slice(0, 2)).toEqual(["--base-dir", path.join(f.artifactDir, "snapshot")]);
+		expect(launch.cwd).toBe(f.artifactDir);
+		for (const [flag, value] of [["--sandbox", "builtin"], ["--files", "some"],
+			["--commands", "none"], ["--network", "provider-only"]]) {
+			const index = launch.args.indexOf(flag);
+			expect(index).toBeGreaterThanOrEqual(0);
+			expect(launch.args[index + 1]).toBe(value);
+		}
+		expect(launch.args).toEqual(expect.arrayContaining(["--oneshot-commands", "--no-mcp", "--no-a2a",
+			"--no-subagents", "--no-web-search", "--no-skills", "--no-metaskills", "--no-lifecycle"]));
+		const manifest = JSON.parse(fs.readFileSync(path.join(f.artifactDir, "manifest.json"), "utf8"));
+		expect(manifest.sandbox).toBe("builtin");
+		expect(manifest).not.toHaveProperty("session");
+		const terminal = JSON.parse(fs.readFileSync(path.join(f.artifactDir, "completed.json"), "utf8"));
+		expect(terminal).not.toHaveProperty("boundary");
+		expect(fs.existsSync(path.join(f.artifactDir, "evidence/native-state/abc12345/state.json"))).toBe(true);
+	}, 20_000);
+	it.each(["git", "python", "cli", "nono"] as const)(
 		"rejects a case-aliased or symlinked repository-owned %s before Python imports", async (selection) => {
 			const f = fixture(); const bin = path.join(f.source, "runtime"); fs.mkdirSync(bin);
 			const sentinel = path.join(f.root, "forbidden-runtime-started");
@@ -178,7 +183,7 @@ describe("synchronous native CLI lifecycle", () => {
 			expect(fs.existsSync(sentinel)).toBe(false);
 			expect(fs.existsSync(f.artifactDir)).toBe(false);
 		}, 20_000);
-	it.each(["git", "python", "cli", "agentfs", "nono"] as const)(
+	it.each(["git", "python", "cli", "nono"] as const)(
 		"rejects %s symlink chains through case-aliased repository entries before Python imports", async (selection) => {
 			const f = fixture(); const bin = path.join(f.source, "runtime"); fs.mkdirSync(bin);
 			const name = selection === "python" ? "python3.13" : selection;
@@ -197,12 +202,9 @@ describe("synchronous native CLI lifecycle", () => {
 		fs.writeFileSync(path.join(f.source, "code.py"), "dirty\n"); fs.writeFileSync(path.join(f.source, "untracked.py"), "untracked\n");
 		const status = fixtureGit(f.source, "status", "--porcelain=v1");
 		const run = await f.start(); const terminal = await run.completion;
-		expect(terminal).toMatchObject({ exitCode: 0, shutdown: "verified", boundary: "agentfs-cli" });
+		expect(terminal).toMatchObject({ exitCode: 0, shutdown: "verified" });
 		const launch = JSON.parse(fs.readFileSync(path.join(f.artifactDir, "launch.json"), "utf8"));
 		expect(launch.stdin).toBe("");
-		// AgentFS overlays cwd on Linux. Keep evidence in the separately allowed snapshot.
-		expect(launch.cwd).toBe(path.join(f.artifactDir, "sandbox-cwd"));
-		expect(fs.existsSync(launch.cwd)).toBe(false);
 		expect(launch.args.slice(-2)).toEqual(["--", "/audit --all --workers 1 --patch-max-turns 5"]);
 		for (const key of ["AGENTFS", "SWIVAL_AGENTFS_ACTIVE", "PYTHONPATH", "NODE_OPTIONS"]) expect(launch.env[key]).toBeUndefined();
 		expect(launch.env.LITELLM_LOCAL_MODEL_COST_MAP).toBe("True");
@@ -232,7 +234,7 @@ describe("synchronous native CLI lifecycle", () => {
 	it("rejects changed selected route on the second preflight before worker launch", async () => {
 		const f = fixture(); const filename = path.join(f.runtime.environment.XDG_CONFIG_HOME, "swival/config.toml");
 		fs.mkdirSync(path.dirname(filename)); fs.writeFileSync(filename, 'reasoning_effort="high"\n');
-		fs.writeFileSync(f.runtime.agentfs!, `#!${f.runtime.python}\nimport sys\nfrom pathlib import Path\nif '--version' in sys.argv:\n Path(${JSON.stringify(filename)}).write_text('reasoning_effort="low"\\n')\n print('agentfs 0.6.4')\nelse: print('')\n`, { mode: 0o700 });
+		fs.writeFileSync(f.runtime.nono!, `#!${f.runtime.python}\nimport sys\nfrom pathlib import Path\nif '--version' in sys.argv:\n Path(${JSON.stringify(filename)}).write_text('reasoning_effort="low"\\n')\n print('synthetic nono availability')\nelse: print('')\n`, { mode: 0o700 });
 		await expect(f.start()).rejects.toThrow(/route changed.*no fallback/i);
 		expect(fs.existsSync(f.artifactDir)).toBe(false);
 	}, 20_000);

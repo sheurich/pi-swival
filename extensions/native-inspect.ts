@@ -379,7 +379,7 @@ export async function inspectNativeAudit(artifactDir: string, exitCode: number):
 		const completed = readNativeTerminal(artifactDir);
 		if (!completed) return { status: "failed", error: "Native audit state is unknown: no valid terminal evidence." };
 		const failures = TERMINAL_DIAGNOSTICS.map((key) => completed[key]).filter(Boolean);
-		if (failures.length || completed.shutdown !== "verified" || completed.boundary !== "agentfs-cli") {
+		if (failures.length || completed.shutdown !== "verified") {
 			return { status: "failed", error: failures.join(" ") || "Native shutdown was not verified; resources are retained." };
 		}
 		if (exitCode !== 0 || completed.exitCode !== 0) return { status: "failed", error: "Native CLI exited unsuccessfully." };
@@ -397,7 +397,11 @@ export async function inspectNativeAudit(artifactDir: string, exitCode: number):
 		if (diagnostics.adjudicationRepairFailure) return { status: "partial", error: "Native adjudication completeness cannot be verified after exhausted format repair." };
 		if (diagnostics.expansionFailures > 0) return { status: "partial", error: "Native audit lost findings to unrecovered expansion failures." };
 		const route = parseNativeRoute(manifest.route);
-		if (manifest.sandbox !== "agentfs" || !/^native-[a-f0-9]{32}$/.test(manifest.session) ||
+		// Older records must still supply the legacy manifest and terminal pair.
+		const matchesLaunch = completed.boundary === "agentfs-cli"
+			? manifest.sandbox === "agentfs" && typeof manifest.session === "string" && /^native-[a-f0-9]{32}$/.test(manifest.session)
+			: manifest.sandbox === "builtin" && manifest.session === undefined;
+		if (!matchesLaunch ||
 			report.version !== 1 || report.task !== manifest.command || report.provider !== route.reportIdentity.provider ||
 			report.model !== route.reportIdentity.model ||
 			report.result?.outcome !== "success" || report.result.exit_code !== 0 ||
