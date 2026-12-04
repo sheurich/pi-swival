@@ -27,7 +27,7 @@ describe("chain execution {previous} substitution", () => {
 
 			queueMicrotask(() => {
 				if (args.includes("--version")) {
-					proc.stdout.write("1.0.45");
+					proc.stdout.write("1.9.8");
 				} else {
 					const taskIndex = args.indexOf("--");
 					const taskArg = taskIndex >= 0 ? args[taskIndex + 1] : "";

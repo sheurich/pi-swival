@@ -35,63 +35,6 @@ async function awaitCompleted(artifactDir: string, timeoutMs: number): Promise<{
 	return JSON.parse(fs.readFileSync(completed, "utf8"));
 }
 
-it("exports ordinary async evidence through actual TMPDIR under real AgentFS without an artifact-root grant", async () => {
-	const agentfs = realAgentfs();
-	const root = scratchRoot("async-real-agentfs-");
-	const base = path.join(root, "base"), artifacts = path.join(root, "artifacts"), bin = path.join(root, "bin"), home = path.join(root, "home");
-	for (const dir of [base, artifacts, bin, home]) fs.mkdirSync(dir);
-	const session = `async-evidence-${randomBytes(16).toString("hex")}`;
-	const originalTmp = process.env.TMPDIR;
-	const canonicalTmp = fs.realpathSync(os.tmpdir());
-	const worker = path.join(root, "writer.cjs");
-	const forbidden = path.join(artifacts, "unexported.txt");
-	fs.writeFileSync(worker, `const fs = require("node:fs"), path = require("node:path"), assert = require("node:assert/strict");
-assert.equal(process.env.AGENTFS, "1");
-const args = process.argv.slice(2), value = (flag) => args[args.indexOf(flag)+1];
-assert.equal(process.env.PI_SWIVAL_EVIDENCE_DIR, path.dirname(value("--report")));
-assert.equal(process.env.TMPDIR, ${JSON.stringify(originalTmp)});
-assert(!args.includes("--scratch-dir"));
-try { fs.writeFileSync(${JSON.stringify(forbidden)}, "must not reach host"); } catch { }
-fs.writeFileSync(value("--report"), JSON.stringify({version:1, sandbox:{mode:"agentfs",agentfs_version:"0.6.4"}, result:{outcome:"success", answer:"offline async evidence", exit_code:0}}));
-fs.writeFileSync(path.join(value("--trace-dir"), "offline-session.jsonl"), JSON.stringify({event: "offline", report: value("--report"), trace: value("--trace-dir")}) + '\\n');
-console.log("offline async evidence");`);
-	fs.writeFileSync(path.join(bin, "swival"), `#!${process.execPath}
-import { spawnSync } from "node:child_process";
-if (process.argv[2] === "--version") { console.log("1.9.3"); process.exit(0); }
-const evidenceAllow = process.env.PI_SWIVAL_EVIDENCE_DIR ? ['--allow', process.env.PI_SWIVAL_EVIDENCE_DIR] : [];
-const result = spawnSync(${JSON.stringify(agentfs)}, ["run", "--no-default-allows", "--allow", ${JSON.stringify(base)}, "--session", ${JSON.stringify(session)}, ...evidenceAllow, "--", process.execPath, ${JSON.stringify(worker)}, ...process.argv.slice(2)], {stdio:"inherit", timeout:20000});
-process.exit(result.status ?? 1);`, { mode: 0o700 });
-	vi.stubEnv("HOME", home);
-	vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
-	let tool: any;
-	registerExtension({ registerTool: (value: any) => { tool = value; } } as any, { artifactRoot: artifacts });
-	let runId: string | undefined;
-	try {
-		const agent: SwivalAgentConfig = { name: "real-agentfs", description: "offline fixture", source: "user", filePath: "fixture.md", systemPrompt: "", sandbox: "agentfs", noSandboxAutoSession: true };
-		const started = await runSingleSwivalAsync(base, [agent], agent.name, "offline task", undefined, {}, artifacts);
-		runId = started.runId;
-		const completed = await awaitCompleted(started.artifactDir, 25000);
-		const stderr = fs.readFileSync(path.join(started.artifactDir, "stderr.txt"), "utf8");
-		expect(completed.exitCode, stderr).toBe(0);
-		const paths = JSON.parse(fs.readFileSync(path.join(started.artifactDir, "trace/offline-session.jsonl"), "utf8"));
-		expect(paths.event).toBe("offline");
-		expect(path.dirname(path.dirname(paths.report))).toBe(canonicalTmp);
-		expect(fs.existsSync(path.dirname(paths.report))).toBe(false);
-		expect(fs.existsSync(forbidden)).toBe(false);
-		for (const action of ["status", "resume"]) {
-			await vi.waitFor(async () => {
-				const result = await tool.execute("offline", { action, id: runId }, undefined, undefined, { cwd: base, hasUI: false });
-				expect(result.content[0].text).not.toMatch(/still running/);
-				expect(result.isError, JSON.stringify(result.content)).not.toBe(true);
-			}, { timeout: 3000 });
-		}
-	} finally {
-		if (runId) await tool.execute("cleanup", { action: "interrupt", id: runId }, undefined, undefined, { cwd: base, hasUI: false });
-		vi.unstubAllEnvs();
-		fs.rmSync(root, { recursive: true, force: true });
-	}
-}, 35000);
-
 // Only the model is replaced, by Swival's command provider. Pi must launch
 // real AgentFS and export report and trace evidence after the run.
 it.each([
@@ -112,17 +55,22 @@ it.each([
 	const config = path.join(home, ".config");
 	for (const dir of [base, artifacts, bin, path.join(config, "swival"), path.join(home, ".cache")]) fs.mkdirSync(dir, { recursive: true });
 	const session = `async-real-swival-${randomBytes(16).toString("hex")}`;
-	const recordedArgv = path.join(root, "agentfs-run-argv.txt");
+	const recordedArgv = path.join(root, "agentfs-run-argv");
 	// Record the wrapper argv before the real AgentFS binary takes over.
 	fs.writeFileSync(path.join(bin, "agentfs"), `#!/bin/sh
 if [ "$1" = run ]; then
-  printf '%s\\n' "$@" > ${JSON.stringify(recordedArgv)}
+  printf '%s\\000' "$@" > ${JSON.stringify(recordedArgv)}
   ${mode === "missing bootstrap" ? 'while [ "$1" != -- ]; do shift; done; shift; exec "$@"' : ":"}
 fi
 exec ${JSON.stringify(agentfs)} "$@"
 `, { mode: 0o700 });
 	const answer = path.join(root, "answer.sh");
-	fs.writeFileSync(answer, "#!/bin/sh\n[ \"$AGENTFS\" = 1 ] || exit 7\ngrep -q 'offline task' || exit 8\nprintf 'offline async evidence\\n'\n", { mode: 0o700 });
+	fs.writeFileSync(answer, `#!/bin/sh
+[ "$AGENTFS" = 1 ] || exit 7
+grep -q 'offline task' || exit 8
+if (printf 'must not reach host' > ../artifacts/unexported.txt) 2>/dev/null; then exit 9; fi
+printf 'offline async evidence\\n'
+`, { mode: 0o700 });
 	// An unrelated quoted key must not make the conservative TOML reader drop the grant.
 	fs.writeFileSync(path.join(config, "swival", "config.toml"), `"max_context_tokens" = 128000\n${sample.config}\n`);
 	if ("project" in sample) fs.writeFileSync(path.join(base, "swival.toml"), sample.project);
@@ -181,14 +129,22 @@ exec ${JSON.stringify(agentfs)} "$@"
 			stderr = fs.readFileSync(path.join(artifactDir, "stderr.txt"), "utf8");
 			expect(completed.exitCode, stderr).toBe(0);
 		}
+		expect(fs.existsSync(path.join(artifacts, "unexported.txt"))).toBe(false);
+		if (runId) {
+			const meta = JSON.parse(fs.readFileSync(path.join(artifactDir, "run-meta.json"), "utf8"));
+			expect(meta.agentFsRequested).toBe(true);
+			expect(meta.scratch).toBeUndefined();
+			expect(meta.scratchDir).toBeUndefined();
+		}
 		const report = JSON.parse(fs.readFileSync(path.join(artifactDir, "report.json"), "utf8"));
 		expect(report.sandbox, stderr).toMatchObject({ mode: "agentfs", agentfs_version: expect.any(String) });
 		expect(report.result).toMatchObject({ outcome: "success", answer: expect.stringContaining("offline async evidence") });
 		const traces = fs.readdirSync(path.join(artifactDir, "trace")).filter((name) => name.endsWith(".jsonl"));
 		expect(traces, stderr).not.toHaveLength(0);
-		const runArgv = fs.readFileSync(recordedArgv, "utf8").split("\n");
+		const runArgv = fs.readFileSync(recordedArgv, "utf8").split("\0").slice(0, -1);
 		const boundary = runArgv.indexOf("--");
 		expect(boundary).toBeGreaterThan(0);
+		expect(runArgv.slice(-4)).toEqual(["--sandbox", "builtin", "--", expect.stringContaining("offline task")]);
 		const allowed = runArgv.slice(0, boundary).flatMap((value, index, argv) => (value === "--allow" ? [argv[index + 1]] : []));
 		const evidenceDir = path.dirname(runArgv[runArgv.indexOf("--report") + 1]);
 		const canonicalTmp = fs.realpathSync(path.dirname(evidenceDir));

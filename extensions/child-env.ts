@@ -330,16 +330,6 @@ export function admitSwivalSandbox(args: readonly string[], config: SwivalConfig
 	return { mode: mode ?? (network === "none" ? "nono" : undefined), network };
 }
 
-/** Only legacy AgentFS needs a shim to grant writes for host-exported evidence. */
-export function resolveSwivalEvidenceEnv(
-	sandbox: ReturnType<typeof admitSwivalSandbox>, evidenceDir: string, baseEnv: NodeJS.ProcessEnv,
-): NodeJS.ProcessEnv | undefined {
-	if (sandbox.mode !== "agentfs" || sandbox.network === "none") return undefined;
-	const entries = (baseEnv.PYTHONPATH ?? "").split(path.delimiter).filter((entry) => entry && entry !== ANTHROPIC_OAUTH_SHIM_DIR);
-	return { ...baseEnv, PI_SWIVAL_EVIDENCE_DIR: evidenceDir, PYTHONDONTWRITEBYTECODE: "1",
-		PYTHONPATH: [ANTHROPIC_OAUTH_SHIM_DIR, ...entries].join(path.delimiter) };
-}
-
 /** Swival 1.9.3 does not pass add-dir-ro to the nono re-exec read grants.
  * Require explicit safe sandbox intent rather than silently overriding config. */
 export function assertSwivalReviewCompatibility(args: readonly string[], disabled: boolean): void {

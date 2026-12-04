@@ -1,12 +1,11 @@
 """Offline released-CLI, source-only tools, routing, and standard auth fixtures.
 
 All HTTP responses and LLM calls are synthetic. The CLI sandbox bootstrap is
-stubbed here; nativeAgentfs.test.ts separately exercises the real bootstrap.
+stubbed here; nativeIntegration.test.ts separately exercises the real bootstrap.
 """
 # pylint: disable=protected-access,import-outside-toplevel,missing-function-docstring
 # pylint: disable=too-many-locals,too-many-statements,too-many-public-methods
 import base64
-import builtins
 import contextlib
 from copy import deepcopy
 import importlib.util
@@ -48,7 +47,6 @@ with patch.object(socket, "socket", side_effect=FORBIDDEN), \
     from litellm.llms.chatgpt import authenticator
 
 WORKTREE = Path(__file__).resolve().parents[1]
-SHIM_PATH = str(WORKTREE / "scripts" / "anthropic_oauth_shim" / "sitecustomize.py")
 TEMP = WORKTREE / "tests" / ".scratch" / "tmp"
 TEMP.mkdir(parents=True, exist_ok=True)
 assert TEMP.resolve() == TEMP
@@ -96,12 +94,11 @@ class NativeEntryTests(unittest.TestCase):
                               capture_output=True, check=True, timeout=5).stdout.decode().strip()
 
     def request(self):
-        return {"source": str(self.repo), "shimPath": SHIM_PATH, "routing": dict(self.routing)}
+        return {"source": str(self.repo), "routing": dict(self.routing)}
 
     def cli(self, diagnostic_path=None, all_files=True):
         """Real CLI parsing and native phases; synthetic bootstrap/transport only."""
         command = "/audit " + ("--all " if all_files else "") + "--workers 1 --patch-max-turns 5"
-        session = "native-" + "1" * 32
         argv = [
             "swival", "--base-dir", str(self.repo), "--sandbox", "builtin",
             "--network", "provider-only", "--commands", "none", "--files", "some",
@@ -127,8 +124,7 @@ class NativeEntryTests(unittest.TestCase):
             Path(diagnostic_path).write_text(text, encoding="utf-8")
         losses = sum(int(match[0]) for match in re.findall(
             r"([0-9]+)/([0-9]+) expansion\(s\) failed, ([0-9]+) finding\(s\) retained", text))
-        return {"status": "completed", "expansionFailures": losses, "command": command,
-            "session": session}
+        return {"status": "completed", "expansionFailures": losses, "command": command}
 
     def export_finding(self, export, state_path, state, result):
         export = Path(export)
@@ -143,7 +139,7 @@ class NativeEntryTests(unittest.TestCase):
         (export / "manifest.json").write_text(json.dumps({
             "snapshotCommit": state["scope"]["commit"],
             "files": state["scope"]["tracked_files"], "scope": state["scope"], "route": route,
-            "sandbox": "agentfs", "session": result["session"], "command": result["command"],
+            "sandbox": "builtin", "command": result["command"],
                 "audit": {"all": "--all" in result["command"].split()}}))
         (export / "evidence" / "native-cli-report.json").write_text(json.dumps(report))
         # Synthetic shutdown/diagnostic envelope only. Terminal adjudication tests
@@ -153,8 +149,7 @@ class NativeEntryTests(unittest.TestCase):
             "adjudicationFailure": False, "adjudicationRepairFailure": False,
             "expansionFailures": result["expansionFailures"]}))
         (export / "completed.json").write_text(json.dumps({"exitCode": 0,
-            "exitedAt": "2026-01-01T00:00:00.000Z", "shutdown": "verified",
-                "boundary": "agentfs-cli"}))
+            "exitedAt": "2026-01-01T00:00:00.000Z", "shutdown": "verified"}))
 
     def test_released_zero_finding_cli(self):
         calls = []
@@ -243,59 +238,69 @@ class NativeEntryTests(unittest.TestCase):
         (directory / "config.toml").write_text(text)
 
     def test_configured_defaults_and_specialist_precedence(self):
-        self.write_config('provider="openrouter"\nmodel="example/default"\n'
+        self.write_config('provider="chatgpt"\nmodel="gpt-default"\n'
             'active_profile="ordinary"\nmax_context_tokens=128000\nweb_search=false\n'
             '[profiles.ordinary]\nprovider="chatgpt"\nmodel="chatgpt/gpt-active"\n'
-            '[profiles.specialist]\nprovider="openrouter"\nmodel="example/specialist"\n'
+            '[profiles.specialist]\nprovider="chatgpt"\nmodel="gpt-specialist"\n'
             'reasoning_effort="high"\n')
-        with patch.dict(os.environ, {"OPENROUTER_API_KEY": "synthetic-key"}), \
-             patch.object(agent, "resolve_provider", side_effect=FORBIDDEN), \
+        with patch.object(agent, "resolve_provider", side_effect=FORBIDDEN), \
              patch.object(authenticator, "Authenticator", side_effect=FORBIDDEN):
-            default = bridge.resolve_native_config({"source": str(self.repo), "shimPath": SHIM_PATH})
+            default = bridge.resolve_native_config({"source": str(self.repo)})
             self.assertEqual(default["model"], "chatgpt/gpt-active")
             self.assertEqual(default["selection"]["profileSource"], "active")
-            route = bridge.resolve_native_config({"source": str(self.repo), "shimPath": SHIM_PATH,
+            route = bridge.resolve_native_config({"source": str(self.repo),
                 "routing": {"profile": "specialist"}})
             self.assertEqual(route["version"], 2)
             self.assertEqual((route["provider"], route["model"], route["reasoningEffort"]),
-                ("openrouter", "example/specialist", "high"))
+                ("chatgpt", "gpt-specialist", "high"))
             self.assertEqual(route["selection"], {"profileSource": "explicit",
                 "explicitFields": ["profile"]})
-            selected = bridge.resolve_native_config({"source": str(self.repo), "shimPath": SHIM_PATH,
+            selected = bridge.resolve_native_config({"source": str(self.repo),
                 "routing": {"profile": "specialist", "model": "example/override",
                     "reasoningEffort": "xhigh"}})
             self.assertEqual(selected["model"], "example/override")
             self.assertEqual(selected["reasoningEffort"], "xhigh")
         self.assertFalse(agent._MODEL_AUTOFIX)
 
-    def test_default_api_and_explicit_local_endpoint(self):
-        self.write_config('provider="openrouter"\nmodel="example/concrete"\n'
-                          'max_context_tokens=128000\n')
-        with patch.dict(os.environ, {"OPENROUTER_API_KEY": "synthetic-dedicated-key"}), \
-             patch.object(agent, "resolve_provider", side_effect=FORBIDDEN), \
-             patch.object(authenticator, "Authenticator", side_effect=FORBIDDEN):
-            for endpoint in (None, "https://caller.invalid/v1", "http://127.0.0.1:8444/v1"):
-                with self.subTest(endpoint=endpoint):
-                    with self.assertRaises(bridge.NativeAuditError) as error:
-                        bridge.resolve_native_config({"source": str(self.repo), "shimPath": SHIM_PATH,
-                                                      "routing": {"baseUrl": endpoint}})
-                    self.assertEqual(error.exception.reason, "CONFIG_INVALID")
+    def test_refuses_former_native_routes_before_provider_or_credential_checks(self):
+        configs = {
+            "openrouter": ('', {"OPENROUTER_API_KEY": "synthetic-openrouter"}),
+            "anthropic": ('', {"ANTHROPIC_API_KEY": "synthetic-anthropic"}),
+            "bedrock": ('base_url="us-east-2"\n', {"AWS_ACCESS_KEY_ID": "synthetic-access",
+                "AWS_SECRET_ACCESS_KEY": "synthetic-secret", "AWS_SESSION_TOKEN": "synthetic-session"}),
+            "geap": ('project="synthetic-project"\nlocation="global"\n',
+                {"GOOGLE_OAUTH_ACCESS_TOKEN": "synthetic-google"}),
+            "vertexai": ('project="synthetic-project"\nlocation="global"\n',
+                {"GOOGLE_OAUTH_ACCESS_TOKEN": "synthetic-google"}),
+        }
+        for provider, (config, credentials) in configs.items():
+            self.write_config(f'provider="{provider}"\nmodel="concrete"\n' + config)
+            for environment in ({}, credentials):
+                with self.subTest(provider=provider, has_credential=bool(environment)), \
+                     patch.dict(os.environ, environment), \
+                     patch.object(agent, "resolve_provider", side_effect=FORBIDDEN), \
+                     patch.object(authenticator, "Authenticator", side_effect=FORBIDDEN), \
+                     patch.object(bridge, "install_native_route_guards", side_effect=FORBIDDEN):
+                    with self.assertRaisesRegex(bridge.NativeAuditError, "PROVIDER_UNSUPPORTED"):
+                        bridge.resolve_native_config({**self.request(), "routing": {}})
 
-        for endpoint in (None, "http://127.0.0.1:8444/v1"):
+    def test_chatgpt_refuses_custom_endpoints_and_configured_keys(self):
+        self.routing = {}
+        for endpoint in (None, bridge.CHATGPT_ENDPOINT, "https://offline.invalid/v1"):
             with self.subTest(endpoint=endpoint):
-                self.write_config('provider="openrouter"\nmodel="example/concrete"\n'
-                    'max_context_tokens=128000\n' +
+                self.write_config('provider="chatgpt"\nmodel="gpt-offline"\n' +
                     (f'base_url="{endpoint}"\n' if endpoint else ''))
-                with patch.dict(os.environ, {"OPENROUTER_API_KEY": "synthetic-dedicated-key"}):
-                    route = bridge.resolve_native_config({"source": str(self.repo), "shimPath": SHIM_PATH})
-                self.assertEqual(route["provider"], "openrouter")
-                self.assertEqual(route["endpoint"], endpoint)
-                self.assertEqual(route["selection"]["profileSource"], None)
-                self.assertNotIn("synthetic-dedicated-key", json.dumps(route))
+                if endpoint in (None, bridge.CHATGPT_ENDPOINT):
+                    self.assertEqual(bridge.resolve_native_config(self.request())["endpoint"], endpoint)
+                else:
+                    with self.assertRaisesRegex(bridge.NativeAuditError, "ENDPOINT_REQUIREMENT_UNSUPPORTED"):
+                        bridge.resolve_native_config(self.request())
+        self.write_config('provider="chatgpt"\nmodel="gpt-offline"\napi_key="synthetic-config-key"\n')
+        with self.assertRaisesRegex(bridge.NativeAuditError, "CREDENTIAL_INTERFACE_UNSUPPORTED"):
+            bridge.resolve_native_config(self.request())
 
     def test_selection_and_capability_failures_are_precise(self):
         chatgpt = 'provider="chatgpt"\nmodel="gpt-offline"'
-        api = 'provider="openrouter"\nmodel="concrete"'
         cases = [
             ('', {}, "ROUTE_INCOMPLETE"),
             ('provider="chatgpt"', {}, "ROUTE_INCOMPLETE"),
@@ -304,17 +309,8 @@ class NativeEntryTests(unittest.TestCase):
             ('[profiles.test]\nmodel="gpt-offline"', {"profile": "test"}, "PROFILE_UNAVAILABLE"),
             ('[profiles.test]\n' + chatgpt, {"profile": ""}, "PROFILE_UNAVAILABLE"),
             ('provider="unfamiliar"\nmodel="concrete"', {}, "CONFIG_INVALID"),
-            ('provider="generic"\nmodel="concrete"', {}, "MODEL_REPLACEMENT_UNCONTROLLABLE"),
-            ('provider="lmstudio"\nmodel="concrete"', {}, "MODEL_REPLACEMENT_UNCONTROLLABLE"),
-            ('provider="llamacpp"\nmodel="concrete"', {}, "MODEL_REPLACEMENT_UNCONTROLLABLE"),
-            ('provider="google"\nmodel="concrete"', {}, "MODEL_REPLACEMENT_UNCONTROLLABLE"),
-            ('provider="bedrock"\nmodel="concrete"', {}, "CREDENTIAL_INTERFACE_UNSUPPORTED"),
-            ('provider="command"\nmodel="concrete"', {}, "COMMAND_EXECUTION_REQUIRED"),
-            (api + '\nbase_url="https://offline.invalid/' + 'x' * 48 + '"',
-                {}, "CONFIG_INVALID"),
-            ('provider="openrouter"\nmodel="openrouter/auto"', {}, "ROUTE_SELECTOR_UNSUPPORTED"),
-            ('provider="openrouter"\nmodel="openrouter/openrouter/auto:floor"',
-                {}, "ROUTE_SELECTOR_UNSUPPORTED"),
+            ('provider="command"\nmodel="concrete"', {}, "PROVIDER_UNSUPPORTED"),
+            ('provider="chatgpt"\nmodel="chatgpt/auto:floor"', {}, "ROUTE_SELECTOR_UNSUPPORTED"),
             (chatgpt + '\nmodel_routing=true', {}, "ROUTE_SELECTOR_UNSUPPORTED"),
             (chatgpt + '\nrouting_profiles=["test"]\n[profiles.test]\n' + chatgpt,
                 {}, "ROUTE_SELECTOR_UNSUPPORTED"),
@@ -323,21 +319,20 @@ class NativeEntryTests(unittest.TestCase):
                 {}, "ROUTE_SELECTOR_UNSUPPORTED"),
             (chatgpt + '\ndecision_api_key="synthetic-secret"',
                 {}, "CREDENTIAL_INTERFACE_UNSUPPORTED"),
-            ('api_key="synthetic-secret"\n[profiles.test]\nprovider="openrouter"\nmodel="concrete"',
+            ('api_key="synthetic-secret"\n[profiles.test]\nprovider="chatgpt"\nmodel="concrete"',
                 {"profile": "test"}, "CREDENTIAL_INTERFACE_UNSUPPORTED"),
             ('base_url="https://offline.invalid/v1"\n[profiles.test]\n' + chatgpt,
                 {"profile": "test"}, "ENDPOINT_REQUIREMENT_UNSUPPORTED"),
-            (api + '\napi_key="synthetic-secret"', {}, "CREDENTIAL_INTERFACE_UNSUPPORTED"),
+            (chatgpt + '\napi_key="synthetic-secret"', {}, "CREDENTIAL_INTERFACE_UNSUPPORTED"),
             (chatgpt + '\nreasoning_effort="invalid"', {}, "CONFIG_INVALID"),
             (chatgpt + '\nbase_url="https://user:synthetic-secret@offline.invalid"',
-                {}, "CONFIG_INVALID"),
+                {}, "ENDPOINT_REQUIREMENT_UNSUPPORTED"),
         ]
         for config, routing, reason in cases:
             with self.subTest(reason=reason, routing=routing):
                 self.write_config(config)
-                with patch.dict(os.environ, {"OPENROUTER_API_KEY": "synthetic-key"}), \
-                     self.assertRaisesRegex(bridge.NativeAuditError, reason):
-                    bridge.resolve_native_config({"source": str(self.repo), "shimPath": SHIM_PATH, "routing": routing})
+                with self.assertRaisesRegex(bridge.NativeAuditError, reason):
+                    bridge.resolve_native_config({"source": str(self.repo), "routing": routing})
         with patch.object(bridge.importlib.metadata, "version", return_value="unsupported"):
             with self.assertRaisesRegex(bridge.NativeAuditError, "RUNTIME_UNSUPPORTED"):
                 bridge.resolve_native_config(self.request())
@@ -353,52 +348,38 @@ class NativeEntryTests(unittest.TestCase):
             with self.subTest(field=key):
                 self.write_config(f'provider="chatgpt"\nmodel="gpt-offline"\n{key}={value}\n')
                 with self.assertRaises(bridge.NativeAuditError) as raised:
-                    bridge.resolve_native_config({"source": str(self.repo), "shimPath": SHIM_PATH})
+                    bridge.resolve_native_config({"source": str(self.repo)})
                 self.assertEqual(getattr(raised.exception, "reason", None), "POLICY_NOT_PROPAGATED")
                 self.assertEqual(getattr(raised.exception, "field", None), key)
                 self.assertNotIn("synthetic-secret", str(raised.exception))
-
-    def test_shim_path_must_be_explicit_absolute_string(self):
-        self.write_config('provider="chatgpt"\nmodel="gpt-offline"\n')
-        omitted = {"source": str(self.repo), "routing": dict(self.routing)}
-        for label, request in (("omitted", omitted), ("None", {**omitted, "shimPath": None}),
-                               ("relative", {**omitted, "shimPath": "scripts/anthropic_oauth_shim/sitecustomize.py"})):
-            with self.subTest(label), self.assertRaises(bridge.NativeAuditError) as raised:
-                bridge.resolve_native_config(request)
-            self.assertEqual(raised.exception.reason, "CONFIG_INVALID")
-        self.assertFalse(hasattr(bridge, "SHIM_PATH"))
 
     def test_unknown_policy_field_names_are_not_returned(self):
         self.write_config('provider="chatgpt"\nmodel="gpt-offline"\n'
             'nono_synthetic_private_field=true\n')
         with self.assertRaises(bridge.NativeAuditError) as raised:
-            bridge.resolve_native_config({"source": str(self.repo), "shimPath": SHIM_PATH})
+            bridge.resolve_native_config({"source": str(self.repo)})
         self.assertEqual(raised.exception.reason, "CONFIG_INVALID")
         self.assertNotIn("synthetic_private_field", json.dumps(raised.exception.response()))
 
-    def representative(self, provider, endpoint=None):
-        self.write_config(f'provider="{provider}"\nmodel="example/concrete"\n'
-            'max_context_tokens=128000\nreasoning_effort="xhigh"\n' +
-            (f'base_url="{endpoint}"\n' if endpoint else ''))
+    def representative(self):
+        self.write_config('provider="chatgpt"\nmodel="gpt-offline"\n'
+            'max_context_tokens=128000\nreasoning_effort="xhigh"\n')
         self.routing = {}
-        self.enterContext(patch.dict(os.environ, {"OPENROUTER_API_KEY": "synthetic-dedicated-key",
-            "ANTHROPIC_API_KEY": "synthetic-anthropic-key"}))
         return bridge.resolve_native_config(self.request())
 
     def test_released_default_active_and_explicit_profile_dispatch(self):
-        config = ('provider="openrouter"\nmodel="example/default"\nmax_context_tokens=128000\n'
+        config = ('provider="chatgpt"\nmodel="gpt-default"\nmax_context_tokens=128000\n'
             '[profiles.ordinary]\nprovider="chatgpt"\nmodel="chatgpt/gpt-active"\n'
-            '[profiles.specialist]\nprovider="openrouter"\nmodel="example/specialist"\n'
+            '[profiles.specialist]\nprovider="chatgpt"\nmodel="gpt-specialist"\n'
             'reasoning_effort="high"\n')
         for active, routing, expected in (
-                (False, {}, ("openrouter", "example/default")),
+                (False, {}, ("chatgpt", "gpt-default")),
                 (True, {}, ("chatgpt", "chatgpt/gpt-active")),
-                (True, {"profile": "specialist"}, ("openrouter", "example/specialist"))):
+                (True, {"profile": "specialist"}, ("chatgpt", "gpt-specialist"))):
             self.write_config(('active_profile="ordinary"\n' if active else '') + config)
             self.routing = routing
             calls = []
-            with patch.dict(os.environ, {"OPENROUTER_API_KEY": "synthetic-selected-key"}), \
-                 patch.object(agent, "call_llm", side_effect=zero_finding_reply(calls)), \
+            with patch.object(agent, "call_llm", side_effect=zero_finding_reply(calls)), \
                  patch("swival.sandbox_nono.check_wrapper_available"), \
                  patch("swival.sandbox_nono.build_block_net_wrapper",
                        return_value=["offline-nono"]):
@@ -408,65 +389,53 @@ class NativeEntryTests(unittest.TestCase):
             self.assertFalse(agent._MODEL_AUTOFIX)
             shutil.rmtree(self.repo / ".swival")
 
-    def test_released_api_and_local_full_finding_phases(self):
-        for endpoint in (None, "http://127.0.0.1:8444/v1"):
-            with self.subTest(endpoint=endpoint):
-                self.representative("openrouter", endpoint)
-                self.released_finding("# Synthetic source-only report\n",
-                    commit_source=endpoint is None)
-                shutil.rmtree(self.repo / ".swival")
-                shutil.rmtree(self.repo / "audit-findings")
-                self.assertFalse((self.root / ".config/litellm/chatgpt").exists())
-                self.assertFalse(agent._MODEL_AUTOFIX)
-
     def test_released_terminal_errors_timeouts_and_notfound_keep_selected_route(self):
-        for provider, endpoint in (("chatgpt", None), ("openrouter", None), ("anthropic", None),
-                ("openrouter", "http://127.0.0.1:8444/v1")):
-            route = self.representative(provider, endpoint)
-            model, api_base, key, _context, kwargs = agent.resolve_provider(provider,
-                route["model"], None, endpoint, 128000, False)
-            self.assertEqual(model, route["model"])
-            self.assertEqual(api_base, endpoint)
-            expected_model = agent._resolve_model_str(provider, model)
-            for error_type in (litellm.AuthenticationError, litellm.PermissionDeniedError,
-                    litellm.ContentPolicyViolationError, litellm.Timeout,
-                    litellm.APIConnectionError, litellm.NotFoundError):
-                with self.subTest(provider=provider, endpoint=endpoint,
-                        failure=error_type.__name__):
-                    extra = {}
-                    if error_type is litellm.PermissionDeniedError:
-                        extra["response"] = httpx.Response(403, request=httpx.Request(
-                            "POST", "https://offline.invalid"))
-                    failure = error_type("synthetic selected-route failure",
-                        llm_provider=provider, model=model, **extra)
-                    with patch.object(litellm, "completion", side_effect=failure) as completion, \
-                         patch.object(agent.time, "sleep"):
-                        with self.assertRaises(agent.AgentError):
-                            agent.call_llm(api_base, model,
-                                [{"role": "user", "content": "synthetic"}],
-                                100, None, None, None, None, False, api_key=key,
-                                provider=kwargs["provider"], max_retries=1)
-                    self.assertGreater(completion.call_count, 0)
-                    self.assertEqual({call.kwargs["model"] for call in completion.call_args_list},
-                        {expected_model})
-                    self.assertEqual({call.kwargs.get("api_base")
-                        for call in completion.call_args_list}, {endpoint})
-                    self.assertFalse(agent._MODEL_AUTOFIX)
-            reply = litellm.ModelResponse(model=expected_model, choices=[{
-                "message": {"role": "assistant", "content": "synthetic"}, "finish_reason": "stop"}])
-            transient = litellm.ServiceUnavailableError("synthetic transient",
-                llm_provider=provider, model=model)
-            with patch.object(litellm, "completion",
-                    side_effect=[transient, reply]) as completion, \
-                 patch.object(agent.time, "sleep"):
-                agent.call_llm(api_base, model, [{"role": "user", "content": "synthetic"}],
-                    100, None, None, None, None, False, api_key=key,
-                    provider=provider, max_retries=2)
-            self.assertEqual(completion.call_count, 2)
-            self.assertEqual({call.kwargs["model"] for call in completion.call_args_list},
-                {expected_model})
-            self.assertEqual({call.kwargs.get("api_base") for call in completion.call_args_list},
-                {endpoint})
+        provider, endpoint = "chatgpt", None
+        route = self.representative()
+        model, api_base, key, _context, kwargs = agent.resolve_provider(provider,
+            route["model"], None, endpoint, 128000, False)
+        self.assertEqual(model, route["model"])
+        self.assertEqual(api_base, endpoint)
+        expected_model = agent._resolve_model_str(provider, model)
+        for error_type in (litellm.AuthenticationError, litellm.PermissionDeniedError,
+                litellm.ContentPolicyViolationError, litellm.Timeout,
+                litellm.APIConnectionError, litellm.NotFoundError):
+            with self.subTest(provider=provider, endpoint=endpoint,
+                    failure=error_type.__name__):
+                extra = {}
+                if error_type is litellm.PermissionDeniedError:
+                    extra["response"] = httpx.Response(403, request=httpx.Request(
+                        "POST", "https://offline.invalid"))
+                failure = error_type("synthetic selected-route failure",
+                    llm_provider=provider, model=model, **extra)
+                with patch.object(litellm, "completion", side_effect=failure) as completion, \
+                     patch.object(agent.time, "sleep"):
+                    with self.assertRaises(agent.AgentError):
+                        agent.call_llm(api_base, model,
+                            [{"role": "user", "content": "synthetic"}],
+                            100, None, None, None, None, False, api_key=key,
+                            provider=kwargs["provider"], max_retries=1)
+                self.assertGreater(completion.call_count, 0)
+                self.assertEqual({call.kwargs["model"] for call in completion.call_args_list},
+                    {expected_model})
+                self.assertEqual({call.kwargs.get("api_base")
+                    for call in completion.call_args_list}, {endpoint})
+                self.assertFalse(agent._MODEL_AUTOFIX)
+        reply = litellm.ModelResponse(model=expected_model, choices=[{
+            "message": {"role": "assistant", "content": "synthetic"}, "finish_reason": "stop"}])
+        transient = litellm.ServiceUnavailableError("synthetic transient",
+            llm_provider=provider, model=model)
+        with patch.object(litellm, "completion",
+                side_effect=[transient, reply]) as completion, \
+             patch.object(agent.time, "sleep"):
+            agent.call_llm(api_base, model, [{"role": "user", "content": "synthetic"}],
+                100, None, None, None, None, False, api_key=key,
+                provider=provider, max_retries=2)
+        self.assertEqual(completion.call_count, 2)
+        self.assertEqual({call.kwargs["model"] for call in completion.call_args_list},
+            {expected_model})
+        self.assertEqual({call.kwargs.get("api_base") for call in completion.call_args_list},
+            {endpoint})
 
     def test_offline_recognized_policy_error_then_success_inherits_same_route_native_retries(self):
         """Characterize inherited retry success, not immediate refusal-stop or a done audit."""
@@ -477,15 +446,12 @@ class NativeEntryTests(unittest.TestCase):
 
     def assert_offline_policy_error_retries(self, *, exhausted):
         self.enterContext(patch.object(authenticator, "Authenticator", side_effect=FORBIDDEN))
-        for provider, endpoint in (("chatgpt", None), ("openrouter", None), ("anthropic", None),
-                ("openrouter", "http://127.0.0.1:8444/v1")):
-            route = self.representative(provider, endpoint)
-            for error_type in (litellm.BadRequestError, litellm.APIError):
-                for entry in ("primary", "auxiliary"):
-                    with self.subTest(provider=provider, endpoint=endpoint,
-                            error=error_type.__name__, entry=entry, exhausted=exhausted):
-                        self.assert_offline_policy_error_case(route, error_type, entry,
-                            exhausted=exhausted)
+        route = self.representative()
+        for error_type in (litellm.BadRequestError, litellm.APIError):
+            for entry in ("primary", "auxiliary"):
+                with self.subTest(error=error_type.__name__, entry=entry, exhausted=exhausted):
+                    self.assert_offline_policy_error_case(route, error_type, entry,
+                        exhausted=exhausted)
 
     def assert_offline_policy_error_case(self, route, error_type, entry, *, exhausted):
         options = route["options"]
@@ -553,29 +519,6 @@ class NativeEntryTests(unittest.TestCase):
             self.assertEqual(request, requests[0])
         self.assertFalse(agent._MODEL_AUTOFIX)
 
-    def test_explicit_local_endpoint_uses_mock_http_without_remote_dispatch(self):
-        endpoint = "http://127.0.0.1:8444/v1"
-        route = self.representative("openrouter", endpoint)
-        model, api_base, key, _context, kwargs = agent.resolve_provider(route["provider"],
-            route["model"], None, endpoint, 128000, False)
-        requests = []
-        def response(request, **_kwargs):
-            requests.append(request)
-            return httpx.Response(200, request=request, json={"id": "synthetic",
-                "object": "chat.completion",
-                "created": 1, "model": model, "choices": [{"index": 0, "message": {
-                    "role": "assistant", "content": "synthetic local reply"},
-                    "finish_reason": "stop"}]})
-        with patch.object(httpx.Client, "send", side_effect=response):
-            message, _finish, _tokens, _cost, _usage = agent.call_llm(api_base, model,
-                [{"role": "user", "content": "synthetic"}], 100, None, None, None, None, False,
-                api_key=key, provider=kwargs["provider"], max_retries=1)
-        self.assertEqual(agent._msg_get(message, "content"), "synthetic local reply")
-        self.assertEqual(len(requests), 1)
-        self.assertEqual(str(requests[0].url), endpoint + "/chat/completions")
-        self.assertEqual(json.loads(requests[0].content)["model"], model)
-        self.assertFalse(agent._MODEL_AUTOFIX)
-
     def test_dynamic_singleton_is_rejected_before_any_dispatch(self):
         self.write_config('provider="generic"\nmodel="selected"\n'
             'base_url="http://127.0.0.1:8444/v1"\nmax_context_tokens=128000\n')
@@ -583,8 +526,8 @@ class NativeEntryTests(unittest.TestCase):
              patch.object(agent, "resolve_provider", side_effect=FORBIDDEN) as resolver, \
              patch.object(litellm, "completion", side_effect=FORBIDDEN) as completion:
             with self.assertRaisesRegex(bridge.NativeAuditError,
-                    "MODEL_REPLACEMENT_UNCONTROLLABLE"):
-                bridge.resolve_native_config({"source": str(self.repo), "shimPath": SHIM_PATH})
+                    "PROVIDER_UNSUPPORTED"):
+                bridge.resolve_native_config({"source": str(self.repo)})
         listing.assert_not_called()
         resolver.assert_not_called()
         completion.assert_not_called()
@@ -1026,7 +969,7 @@ class NativeEntryTests(unittest.TestCase):
         from litellm.llms.anthropic.common_utils import AnthropicModelInfo
         from litellm.llms.vertex_ai.vertex_llm_base import VertexBase
         from swival import config as config_module
-        module = self.cloud_shim()
+        module = self.load_oauth_shim()
         attestation = module.install_required_shim(require_hooks=True)
         self.assertTrue(attestation["model_discovery_disabled"])
         self.assertTrue(attestation["oauth_headers"])
@@ -1052,24 +995,6 @@ class NativeEntryTests(unittest.TestCase):
                     module.install_required_shim(require_hooks=True)
                 self.assertEqual(module.SHIM_ATTESTATION, dict.fromkeys(module.SHIM_ATTESTATION, False))
                 self.assertFalse(module.install_required_shim()["model_discovery_disabled"])
-        # Preflight _admit_route refuses all three shim-dependent routes when attestation fails.
-        cloud_routes = (
-            ('provider="anthropic"\nmodel="claude-mythos-5-2"\nmax_context_tokens=1000000\n',
-             {"ANTHROPIC_API_KEY": "sk-ant-oat01-synthetic"}, "anthropic"),
-            ('provider="bedrock"\nmodel="concrete"\nbase_url="us-east-2"\nmax_context_tokens=128000\n',
-             {"AWS_ACCESS_KEY_ID": "a", "AWS_SECRET_ACCESS_KEY": "b", "AWS_SESSION_TOKEN": "c"}, "bedrock"),
-            ('provider="geap"\nmodel="gemini-concrete"\nproject="synthetic-project"\nlocation="global"\nmax_context_tokens=128000\n',
-             {"GOOGLE_OAUTH_ACCESS_TOKEN": "synthetic-google"}, "geap"),
-        )
-        for cfg_text, creds, expected_provider in cloud_routes:
-            self.write_config(cfg_text)
-            with patch.object(agent, "_list_server_models", None), patch.dict(os.environ, creds):
-                with self.assertRaisesRegex(bridge.NativeAuditError, "MODEL_REPLACEMENT_UNCONTROLLABLE"):
-                    bridge.resolve_native_config({"source": str(self.repo), "shimPath": SHIM_PATH})
-            # Re-install working shim and confirm admission succeeds once hooks attest cleanly.
-            module.install_required_shim(require_hooks=True)
-            with patch.dict(os.environ, creds):
-                self.assertEqual(bridge.resolve_native_config({"source": str(self.repo), "shimPath": SHIM_PATH})["provider"], expected_provider)
         # Non-Swival tool/reviewer children inherit PYTHONPATH + PI_SWIVAL_SHIM_REQUIRED=1 and stay silent,
         # whereas a Swival interpreter with a broken required target exits non-zero on startup.
         shim_dir = str(WORKTREE / "scripts/anthropic_oauth_shim")
@@ -1100,46 +1025,11 @@ class NativeEntryTests(unittest.TestCase):
         self.assertNotEqual(required_proc.returncode, 0)
         self.assertIn(b"PI_SWIVAL_SHIM_INSTALL_FAILED", required_proc.stderr)
 
-    def test_cloud_route_admission_and_fallback_refusal(self):
-        credentials = {"AWS_ACCESS_KEY_ID": "synthetic-access", "AWS_SECRET_ACCESS_KEY": "synthetic-secret",
-            "AWS_SESSION_TOKEN": "synthetic-session", "GOOGLE_OAUTH_ACCESS_TOKEN": "synthetic-google"}
-        configs = {
-            "bedrock": 'provider="bedrock"\nmodel="concrete"\nbase_url="us-east-2"\n',
-            "geap": 'provider="geap"\nmodel="gemini-concrete"\nproject="synthetic-project"\nlocation="global"\n',
-        }
-        self.routing = {}
-        for provider, config in configs.items():
-            self.write_config(config + 'max_context_tokens=128000\n')
-            with patch.dict(os.environ, credentials):
-                route = bridge.resolve_native_config(self.request())
-                self.assertEqual(route["provider"], provider)
-                unrelated = "AWS_PROFILE" if provider == "geap" else "GOOGLE_APPLICATION_CREDENTIALS"
-                with patch.dict(os.environ, {unrelated: "present"}):
-                    self.assertEqual(bridge.resolve_native_config(self.request())["provider"], provider)
-                if provider == "geap": self.assertEqual(route["project"], "synthetic-project")
-                for fallback in ("AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE") if provider == "bedrock" else ("GOOGLE_APPLICATION_CREDENTIALS", "CLOUDSDK_CONFIG", "VERTEXAI_CREDENTIALS"):
-                    with patch.dict(os.environ, {fallback: "present"}), self.assertRaisesRegex(
-                            bridge.NativeAuditError, "CREDENTIAL_INTERFACE_UNSUPPORTED"):
-                        bridge.resolve_native_config(self.request())
-        self.write_config(configs["bedrock"] + 'aws_profile="selected"\n')
-        deferred = bridge.resolve_native_config({**self.request(), "deferCredentials": True})
-        self.assertEqual(deferred["awsProfile"], "selected")
-        with patch.dict(os.environ, credentials), self.assertRaisesRegex(bridge.NativeAuditError, "CREDENTIAL_INTERFACE_UNSUPPORTED"):
-            bridge.resolve_native_config(self.request())
-        with patch.dict(os.environ, {**credentials, "PI_SWIVAL_AWS_PROFILE_MINTED": "present"}):
-            self.assertEqual(bridge.resolve_native_config(self.request())["awsProfile"], "selected")
-        self.write_config(configs["bedrock"].replace('"us-east-2"', '"https://arbitrary.invalid"'))
-        with patch.dict(os.environ, credentials), self.assertRaisesRegex(bridge.NativeAuditError, "ENDPOINT_REQUIREMENT_UNSUPPORTED"):
-            bridge.resolve_native_config(self.request())
-        self.write_config(configs["geap"].replace('"geap"', '"vertexai"'))
-        with patch.dict(os.environ, credentials):
-            self.assertEqual(bridge.resolve_native_config(self.request())["provider"], "geap")
-
-    def cloud_shim(self):
+    def load_oauth_shim(self):
         from litellm.llms.vertex_ai.vertex_llm_base import VertexBase
         self.enterContext(patch.object(VertexBase, "load_auth", VertexBase.load_auth))
         self.enterContext(patch.object(litellm, "completion", litellm.completion))
-        spec = importlib.util.spec_from_file_location("cloud_shim", WORKTREE / "scripts/anthropic_oauth_shim/sitecustomize.py")
+        spec = importlib.util.spec_from_file_location("oauth_shim", WORKTREE / "scripts/anthropic_oauth_shim/sitecustomize.py")
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         return module
@@ -1148,7 +1038,7 @@ class NativeEntryTests(unittest.TestCase):
         with patch.object(agent, "_list_server_models", return_value=["replacement"]), \
              patch.object(agent, "_ease_rejected_request", return_value="lowered"):
             bridge.install_native_route_guards()
-            self.assertEqual(agent._list_server_models("openrouter", None, None), [])
+            self.assertEqual(agent._list_server_models("chatgpt", None, None), [])
             request = {"model": "chatgpt/concrete", "reasoning_effort": "xhigh"}
             self.assertEqual(agent._ease_rejected_request(request), "")
             self.assertEqual(request, {"model": "chatgpt/concrete", "reasoning_effort": "xhigh"})
@@ -1156,282 +1046,6 @@ class NativeEntryTests(unittest.TestCase):
             with patch.object(agent, name, None), self.assertRaisesRegex(
                     bridge.NativeAuditError, "MODEL_REPLACEMENT_UNCONTROLLABLE"):
                 bridge.install_native_route_guards()
-
-    def test_cloud_signed_and_bearer_transports_without_files_or_sockets(self):
-        self.cloud_shim()
-        adc_disabled = self.root / "adc-disabled.json"
-        adc_disabled.write_text("{}")
-        with patch.dict(os.environ, {"AWS_ACCESS_KEY_ID": "ASIASYNTHETIC", "AWS_SECRET_ACCESS_KEY": "synthetic-secret",
-                "AWS_SESSION_TOKEN": "synthetic-session", "AWS_CONFIG_FILE": "/dev/null",
-                "AWS_SHARED_CREDENTIALS_FILE": "/dev/null", "AWS_EC2_METADATA_DISABLED": "true",
-                "GOOGLE_OAUTH_ACCESS_TOKEN": "synthetic-google", "GOOGLE_APPLICATION_CREDENTIALS": str(adc_disabled)}), \
-             patch("google.auth.default", side_effect=FORBIDDEN):
-            for provider, model, endpoint in (("bedrock", "global.anthropic.claude-sonnet-5-5", "us-east-2"),
-                    ("geap", "gemini-3.8-flash", None)):
-                mid, api, key, _, kwargs = agent.resolve_provider(provider, model, None, endpoint, 128000, False,
-                    **({"project": "synthetic-project", "location": "global"} if provider == "geap" else {}))
-                requests = []
-                def send(request, **_kwargs):
-                    requests.append(request)
-                    payload = {"output": {"message": {"role": "assistant", "content": [{"text": "ok"}]}},
-                        "stopReason": "end_turn", "usage": {"inputTokens": 10, "outputTokens": 5, "totalTokens": 15}, "metrics": {"latencyMs": 10}} \
-                        if provider == "bedrock" else {"candidates": [{"content": {"role": "model", "parts": [{"text": "ok"}]}, "finishReason": "STOP"}],
-                        "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 5, "totalTokenCount": 15}}
-                    return httpx.Response(200, request=request, json=payload)
-                with patch.object(httpx.Client, "send", side_effect=send):
-                    response = agent.call_llm(api, mid, [{"role": "user", "content": "synthetic"}],
-                        100, None, None, None, None, False, max_retries=1, **kwargs)
-                self.assertEqual(agent._msg_get(response[0], "content"), "ok")
-                self.assertTrue(requests)
-                if provider == "bedrock":
-                    self.assertIn("AWS4-HMAC-SHA256", requests[0].headers["authorization"])
-                    self.assertEqual(requests[0].headers["x-amz-security-token"], "synthetic-session")
-                else:
-                    self.assertEqual(requests[0].url.host, "aiplatform.googleapis.com")
-                    self.assertEqual(requests[0].headers["authorization"], "Bearer synthetic-google")
-                self.assertEqual(agent._list_server_models("vertex_ai" if provider == "geap" else provider, None, None), [])
-
-    def test_vertex_expiry_is_fixed_sentinel_and_cannot_refresh_adc(self):
-        module = self.cloud_shim()
-        from litellm.llms.vertex_ai.vertex_llm_base import VertexBase
-        output = io.StringIO()
-        with patch.dict(os.environ, {"GOOGLE_OAUTH_ACCESS_TOKEN": "synthetic-google", "GOOGLE_OAUTH_ACCESS_TOKEN_NOT_AFTER": "1"}), \
-             contextlib.redirect_stderr(output), self.assertRaisesRegex(RuntimeError, "PI_SWIVAL_CREDENTIAL_EXPIRED"):
-            VertexBase().load_auth(None, "synthetic-project")
-        self.assertIn("\nPI_SWIVAL_CREDENTIAL_EXPIRED\n", output.getvalue())
-        # A cached token can expire before the local deadline: HTTP 401 also signals expiry.
-        with patch.object(litellm, "completion", side_effect=litellm.AuthenticationError(
-                "private-error", llm_provider="vertex_ai", model="synthetic")):
-            module._install_anthropic_shim()
-            with patch.dict(os.environ, {"GOOGLE_OAUTH_ACCESS_TOKEN": "synthetic-google"}), \
-                 contextlib.redirect_stderr(output), self.assertRaises(litellm.AuthenticationError):
-                litellm.completion(model="vertex_ai/synthetic")
-        self.assertNotIn("private-error", output.getvalue())
-
-    def cloud_route(self, provider):
-        """Resolve the released cloud route exactly as the native CLI does."""
-        if provider == "bedrock":
-            return agent.resolve_provider("bedrock", "global.anthropic.claude-sonnet-5-5", None,
-                "us-east-2", 128000, False)
-        return agent.resolve_provider("geap", "gemini-3.8-flash", None, None, 128000, False,
-            project="synthetic-project", location="global")
-
-    def call_cloud_route(self, route, send):
-        mid, api, _key, _context, kwargs = route
-        with patch.object(httpx.Client, "send", side_effect=send) as transport, \
-             patch.object(agent.time, "sleep"), self.assertRaises(agent.AgentError) as raised:
-            agent.call_llm(api, mid, [{"role": "user", "content": "synthetic"}], 100, None, None,
-                None, None, False, max_retries=1, **kwargs)
-        self.assertFalse(agent._MODEL_AUTOFIX)
-        return raised.exception, transport
-
-    def recording_open(self):
-        """Record every path opened through the builtin or io.open entry points."""
-        opened = []
-        real_open = builtins.open
-        def record(file, *args, **kwargs):
-            if isinstance(file, (str, bytes, os.PathLike)):
-                opened.append(os.fsdecode(file))
-            return real_open(file, *args, **kwargs)
-        self.enterContext(patch.object(builtins, "open", record))
-        self.enterContext(patch.object(io, "open", record))
-        return opened
-
-    def host_credential_files(self):
-        aws = self.root / ".aws"
-        aws.mkdir()
-        (aws / "credentials").write_text("[default]\naws_access_key_id = AKIAHOSTSENTINEL\n"
-            "aws_secret_access_key = SENTINEL_HOST_AWS_SECRET_NEVER_READ\n")
-        gcloud = self.root / ".config" / "gcloud"
-        gcloud.mkdir(parents=True)
-        (gcloud / "application_default_credentials.json").write_text(json.dumps({
-            "type": "authorized_user", "client_id": "synthetic",
-            "client_secret": "SENTINEL_HOST_GCLOUD_SECRET_NEVER_READ",
-            "refresh_token": "SENTINEL_HOST_GCLOUD_SECRET_NEVER_READ"}))
-        return aws, gcloud
-
-    def test_vertex_raw_http_401_emits_fixed_sentinel_without_adc_or_echo(self):
-        self.cloud_shim()
-        output = io.StringIO()
-        def unauthorized(request, **_kwargs):
-            return httpx.Response(401, request=request, json={"error": {"code": 401,
-                "message": "Invalid credential PROVIDER_ECHO_GEAP_REJECTION: SENTINEL_BRIDGED_GOOGLE_BEARER",
-                "status": "UNAUTHENTICATED"}})
-        with patch.dict(os.environ, {"GOOGLE_OAUTH_ACCESS_TOKEN": "SENTINEL_BRIDGED_GOOGLE_BEARER"}), \
-             patch("google.auth.default", side_effect=FORBIDDEN) as adc, \
-             contextlib.redirect_stderr(output):
-            failure, transport = self.call_cloud_route(self.cloud_route("geap"), unauthorized)
-        self.assertIn("AuthenticationError", str(failure))
-        # The provider echoed the rejected bearer; the shim scrubs the exact value before Swival
-        # formats the error. (LiteLLM's own pattern heuristics only match known token shapes,
-        # so the echo is laid out where they cannot partially mangle it first.)
-        self.assertIn("Invalid credential PROVIDER_ECHO_GEAP_REJECTION: [REDACTED]", str(failure))
-        self.assertNotIn("SENTINEL_BRIDGED_GOOGLE_BEARER", str(failure))
-        self.assertTrue(transport.called)
-        self.assertIn("\nPI_SWIVAL_CREDENTIAL_EXPIRED\n", output.getvalue())
-        self.assertNotIn("PROVIDER_ECHO_GEAP_REJECTION", output.getvalue())
-        self.assertNotIn("SENTINEL_BRIDGED_GOOGLE_BEARER", output.getvalue())
-        adc.assert_not_called()
-        self.assertEqual(agent._list_server_models("vertex_ai", None, None), [])
-
-    def test_bedrock_raw_http_expired_token_and_not_found_fail_without_substitution(self):
-        self.cloud_shim()
-        aws, _gcloud = self.host_credential_files()
-        opened = self.recording_open()
-        bridged = {"AWS_ACCESS_KEY_ID": "ASIASYNTHETIC", "AWS_SECRET_ACCESS_KEY": "SENTINEL_BRIDGED_AWS_SECRET",
-            "AWS_SESSION_TOKEN": "SENTINEL_BRIDGED_AWS_SESSION", "AWS_CONFIG_FILE": "/dev/null",
-            "AWS_SHARED_CREDENTIALS_FILE": "/dev/null", "AWS_EC2_METADATA_DISABLED": "true"}
-        for status, body in ((400, {"__type": "ExpiredTokenException",
-                "message": "Token SENTINEL_BRIDGED_AWS_SESSION for ASIASYNTHETIC expired PROVIDER_ECHO_BEDROCK_REJECTION"}),
-                (404, {"__type": "ResourceNotFoundException", "message": "Model not found"})):
-            with self.subTest(status=status):
-                output = io.StringIO()
-                def respond(request, **_kwargs):
-                    return httpx.Response(status, request=request, json=body)
-                with patch.dict(os.environ, bridged), contextlib.redirect_stderr(output):
-                    failure, transport = self.call_cloud_route(self.cloud_route("bedrock"), respond)
-                self.assertTrue(transport.called)
-                self.assertEqual(transport.call_args.args[0].url.host,
-                    "bedrock-runtime.us-east-2.amazonaws.com")
-                self.assertIn(body["__type"], str(failure))
-                if status == 400:
-                    self.assertIn("Token [REDACTED] for [REDACTED] expired PROVIDER_ECHO_BEDROCK_REJECTION",
-                        str(failure))
-                for secret in ("SENTINEL_", "ASIASYNTHETIC"):
-                    self.assertNotIn(secret, str(failure))
-                    self.assertNotIn(secret, output.getvalue())
-                self.assertEqual(agent._list_server_models("bedrock", None, None), [])
-        self.assertEqual([entry for entry in opened if entry.startswith(str(aws))], [])
-
-    def test_vertex_cached_static_credential_expires_across_requests_on_fake_clock(self):
-        module = self.cloud_shim()
-        from litellm import main as litellm_main
-        from litellm.llms.vertex_ai.vertex_llm_base import VertexBase
-        output = io.StringIO()
-        with patch.dict(os.environ, {"GOOGLE_OAUTH_ACCESS_TOKEN": "SENTINEL_BRIDGED_GOOGLE_BEARER",
-                "GOOGLE_OAUTH_ACCESS_TOKEN_NOT_AFTER": "1060"}), \
-             patch("google.auth.default", side_effect=FORBIDDEN) as adc, \
-             contextlib.redirect_stderr(output):
-            with patch.object(module.time, "time", return_value=1000):
-                creds, project = VertexBase().load_auth(None, "proj")
-                self.assertFalse(creds.expired)
-            self.assertEqual(project, "proj")
-            # Installation is idempotent: an earlier preflight attestation may own the wrapper.
-            self.assertEqual(type(creds).__name__, "_StaticVertexBearerCredentials")
-            self.assertEqual(creds.token, "SENTINEL_BRIDGED_GOOGLE_BEARER")
-            self.assertEqual(output.getvalue(), "")
-            with patch.object(module.time, "time", return_value=1061):
-                self.assertTrue(creds.expired)
-                with self.assertRaisesRegex(RuntimeError, "PI_SWIVAL_CREDENTIAL_EXPIRED"):
-                    VertexBase().load_auth(None, "proj")
-                with self.assertRaisesRegex(RuntimeError, "PI_SWIVAL_CREDENTIAL_EXPIRED"):
-                    creds.refresh(None)
-            self.assertEqual(output.getvalue(), "\nPI_SWIVAL_CREDENTIAL_EXPIRED\n" * 2)
-            # Released requests reuse LiteLLM's singleton Gemini adapter and its per-project
-            # credential cache; the second request must stop at the cached static credential.
-            adapter = litellm_main.vertex_chat_completion
-            self.assertIsInstance(adapter, VertexBase)
-            requests = []
-            def send(request, **_kwargs):
-                requests.append(request)
-                return httpx.Response(200, request=request, json={"candidates": [{"content": {
-                    "role": "model", "parts": [{"text": "ok"}]}, "finishReason": "STOP"}],
-                    "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 5,
-                    "totalTokenCount": 15}})
-            mid, api, _key, _context, kwargs = self.cloud_route("geap")
-            with patch.dict(adapter._credentials_project_mapping, clear=True), \
-                 patch.object(httpx.Client, "send", side_effect=send), patch.object(agent.time, "sleep"):
-                with patch.object(module.time, "time", return_value=1000):
-                    reply = agent.call_llm(api, mid, [{"role": "user", "content": "synthetic"}],
-                        100, None, None, None, None, False, max_retries=1, **kwargs)
-                self.assertEqual(agent._msg_get(reply[0], "content"), "ok")
-                self.assertEqual(len(requests), 1)
-                self.assertEqual(requests[0].headers["authorization"],
-                    "Bearer SENTINEL_BRIDGED_GOOGLE_BEARER")
-                cached = adapter._credentials_project_mapping[(None, "synthetic-project")][0]
-                self.assertEqual(type(cached).__name__, "_StaticVertexBearerCredentials")
-                with patch.object(module.time, "time", return_value=1061), \
-                     self.assertRaises(agent.AgentError) as raised:
-                    agent.call_llm(api, mid, [{"role": "user", "content": "synthetic"}],
-                        100, None, None, None, None, False, max_retries=1, **kwargs)
-            self.assertIn("PI_SWIVAL_CREDENTIAL_EXPIRED", str(raised.exception))
-            self.assertEqual(len(requests), 1, "expired cached credential must not reach transport")
-        self.assertEqual(output.getvalue(), "\nPI_SWIVAL_CREDENTIAL_EXPIRED\n" * 3)
-        self.assertNotIn("SENTINEL_BRIDGED_GOOGLE_BEARER", output.getvalue())
-        self.assertFalse(agent._MODEL_AUTOFIX)
-        adc.assert_not_called()
-
-    def test_released_entrypoint_401_writes_redacted_error_report(self):
-        """Released main() completes its own error report when no parent cancels the process."""
-        self.cloud_shim()
-        report_path = self.repo / "native-cli-report.json"
-        argv = [
-            "swival", "--base-dir", str(self.repo), "--sandbox", "builtin",
-            "--network", "provider-only", "--commands", "none", "--files", "some",
-            "--oneshot-commands", "--no-instructions",
-            "--no-skills", "--no-metaskills", "--no-mcp", "--no-a2a", "--no-subagents",
-            "--no-lifecycle", "--no-history", "--no-continue", "--no-memory",
-            "--no-web-search", "--no-model-routing", "--no-decisions",
-            "--provider", "geap", "--model", "gemini-3.8-flash", "--gcp-project", "synthetic-project",
-            "--location", "global", "--max-context-tokens", "128000",
-            "--report", str(report_path), "--", "/audit --all --workers 1 --patch-max-turns 5",
-        ]
-        def unauthorized(request, **_kwargs):
-            return httpx.Response(401, request=request, json={"error": {"code": 401,
-                "message": "Invalid credential PROVIDER_ECHO_GEAP_REJECTION: SENTINEL_BRIDGED_GOOGLE_BEARER",
-                "status": "UNAUTHENTICATED"}})
-        stdout, stderr = io.StringIO(), io.StringIO()
-        with patch.dict(os.environ, {"GOOGLE_OAUTH_ACCESS_TOKEN": "SENTINEL_BRIDGED_GOOGLE_BEARER"}), \
-             patch("google.auth.default", side_effect=FORBIDDEN) as adc, \
-             patch.object(httpx.Client, "send", side_effect=unauthorized) as transport, \
-             patch.object(sys, "argv", argv), patch.object(agent.time, "sleep"), \
-             patch("swival.sandbox_nono.check_wrapper_available"), \
-             patch("swival.sandbox_nono.build_block_net_wrapper", return_value=["offline-nono"]), \
-             contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr), \
-             self.assertRaises(SystemExit) as exited:
-            agent.main()
-        self.assertEqual(exited.exception.code, 1)
-        self.assertEqual(transport.call_count, 1)
-        adc.assert_not_called()
-        self.assertFalse(agent._MODEL_AUTOFIX)
-        self.assertIn("\nPI_SWIVAL_CREDENTIAL_EXPIRED\n", stderr.getvalue())
-        report_text = report_path.read_text()
-        report = json.loads(report_text)
-        self.assertEqual(report["result"]["outcome"], "error")
-        self.assertEqual(report["result"]["exit_code"], 1)
-        self.assertIn("PROVIDER_ECHO_GEAP_REJECTION", json.dumps(report["result"]))
-        self.assertIn("[REDACTED]", json.dumps(report["result"]))
-        for text in (report_text, stdout.getvalue(), stderr.getvalue()):
-            self.assertNotIn("SENTINEL_BRIDGED_GOOGLE_BEARER", text)
-
-    def test_child_isolation_env_fails_closed_without_host_credential_reads(self):
-        self.cloud_shim()
-        aws, gcloud = self.host_credential_files()
-        adc_disabled = self.root / "adc-disabled.json"
-        adc_disabled.write_text("{}\n")
-        gcloud_empty = self.root / "gcloud-empty"
-        gcloud_empty.mkdir()
-        opened = self.recording_open()
-        isolation = {
-            "bedrock": {"AWS_CONFIG_FILE": "/dev/null", "AWS_SHARED_CREDENTIALS_FILE": "/dev/null",
-                "AWS_EC2_METADATA_DISABLED": "true"},
-            "geap": {"GOOGLE_APPLICATION_CREDENTIALS": str(adc_disabled),
-                "CLOUDSDK_CONFIG": str(gcloud_empty)},
-        }
-        for provider, env in isolation.items():
-            with self.subTest(provider=provider):
-                output = io.StringIO()
-                with patch.dict(os.environ, env), contextlib.redirect_stderr(output):
-                    for key in ("AWS_ACCESS_KEY_ID", "GOOGLE_OAUTH_ACCESS_TOKEN"):
-                        self.assertNotIn(key, os.environ)
-                    failure, transport = self.call_cloud_route(self.cloud_route(provider), FORBIDDEN)
-                transport.assert_not_called()
-                self.assertNotIn("SENTINEL_", str(failure))
-                self.assertNotIn("SENTINEL_", output.getvalue())
-        host_reads = [entry for entry in opened
-                      if entry.startswith((str(aws), str(gcloud)))]
-        self.assertEqual(host_reads, [])
-        self.assertIn(str(adc_disabled), opened)
 
     def test_shim_is_silent_in_non_swival_python_children(self):
         script = 'import importlib.util; assert importlib.util.find_spec("swival") is None; print("child-ok")'
@@ -1514,49 +1128,7 @@ with patch.object(socket.socket, "connect", side_effect=AssertionError("no netwo
             capture_output=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stderr.decode())
 
-    def test_anthropic_mythos_profile_admission_and_oauth_shim(self):
-        self.write_config(
-            'active_profile="vertex-gemini-flash"\nencrypt_secrets=false\n'
-            'web_search=false\n'
-            '[profiles.vertex-gemini-flash]\nprovider="geap"\nmodel="gemini-3.8-flash"\n'
-            'project="p"\nlocation="global"\n'
-            '[profiles.anthropic-claude-mythos]\nprovider="anthropic"\n'
-            'model="claude-mythos-5-2"\nmax_context_tokens=1000000\n'
-            'reasoning_effort="high"\n'
-        )
-        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "sk-ant-oat01-synthetic"}):
-            route = bridge.resolve_native_config(
-                {"source": str(self.repo), "shimPath": SHIM_PATH, "routing": {"profile": "anthropic-claude-mythos"}}
-            )
-        self.assertEqual(route["provider"], "anthropic")
-        self.assertEqual(route["model"], "claude-mythos-5-2")
-        self.assertEqual(route["reasoningEffort"], "high")
-        self.assertEqual(route["options"]["max_context_tokens"], 1000000)
-
-        # Global encrypt_secrets=true remains rejected with POLICY_NOT_PROPAGATED unless encryptSecrets=False
-        self.write_config(
-            'encrypt_secrets=true\n'
-            '[profiles.anthropic-claude-mythos]\nprovider="anthropic"\n'
-            'model="claude-mythos-5-2"\nmax_context_tokens=1000000\n'
-        )
-        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "sk-ant-oat01-synthetic"}), \
-             self.assertRaises(bridge.NativeAuditError) as raised:
-            bridge.resolve_native_config(
-                {"source": str(self.repo), "shimPath": SHIM_PATH, "routing": {"profile": "anthropic-claude-mythos"}}
-            )
-        self.assertEqual(raised.exception.reason, "POLICY_NOT_PROPAGATED")
-        self.assertEqual(raised.exception.field, "encrypt_secrets")
-        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "sk-ant-oat01-synthetic"}):
-            overridden = bridge.resolve_native_config(
-                {
-                    "source": str(self.repo),
-                    "shimPath": SHIM_PATH,
-                    "routing": {"profile": "anthropic-claude-mythos", "encryptSecrets": False},
-                }
-            )
-        self.assertEqual(overridden["provider"], "anthropic")
-        self.assertIn("encryptSecrets", overridden["selection"]["explicitFields"])
-
+    def test_anthropic_mythos_oauth_shim(self):
         shim_path = WORKTREE / "scripts" / "anthropic_oauth_shim" / "sitecustomize.py"
         shim_spec = importlib.util.spec_from_file_location("anthropic_oauth_shim", shim_path)
         shim_mod = importlib.util.module_from_spec(shim_spec)

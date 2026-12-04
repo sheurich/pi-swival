@@ -31,7 +31,7 @@ export const TRACE_EVENT_RING_LIMIT = 1000;
 export const TRACE_TOOL_MAP_LIMIT = 2048;
 export const REPORT_MAX_BYTES = 16 * 1024 * 1024;
 
-export const MIN_COMPATIBLE_SWIVAL_VERSION = "1.0.44";
+export const MIN_COMPATIBLE_SWIVAL_VERSION = "1.9.8";
 export const MIN_AGENTFS_VERSION = "0.6.4";
 /** Exact upstream versions whose private hooks and evidence formats are verified. */
 export const NATIVE_COMPATIBILITY_MANIFEST = Object.freeze({ swival: "1.9.8", litellm: "1.111.1" });
@@ -164,7 +164,6 @@ export interface SwivalOverrides {
 	initialToolChoice?: "auto" | "required";
 	addDir?: string[];
 	addDirRo?: string[];
-	installedSwivalVersion?: string;
 }
 
 export class SwivalArgumentError extends Error {
@@ -426,7 +425,7 @@ export interface ReportSummary {
 	model?: string;
 	provider?: string;
 	/** `mode` is written from argv and proves nothing; `agentfsVersion` / `nonoVersion`
-	 *  are re-exec-only evidence that the sandbox actually engaged. */
+	 *  are evidence that the requested sandbox actually engaged. */
 	sandbox?: {
 		mode?: string;
 		agentfsVersion?: string;
@@ -539,6 +538,9 @@ export interface NativeAuditOptions {
 
 export interface NativeAuthStore { directory: string; filename: string }
 
+export const NATIVE_CHATGPT_ENDPOINT = "https://chatgpt.com/backend-api/codex";
+
+/** Retained version-2 metadata includes routes from older native runs. */
 export interface NativeRoute {
 	version: 2;
 	runtime: { swival: string; litellm: string };
@@ -554,10 +556,15 @@ export interface NativeRoute {
 	location?: string;
 }
 
+export interface NativeChatGPTRoute extends Omit<NativeRoute, "project" | "location"> {
+	provider: "chatgpt";
+	endpoint: typeof NATIVE_CHATGPT_ENDPOINT | null;
+	reportIdentity: { provider: "chatgpt"; model: string };
+}
+
 export interface NativeRuntime {
 	python?: string;
 	cli?: string;
-	agentfs?: string;
 	nono?: string;
 	git?: string;
 	searchPath?: string;
@@ -589,6 +596,7 @@ export interface NativeTerminal {
 	exitCode: number;
 	exitedAt: string;
 	shutdown: "not-started" | "verified" | "unverified";
+	/** Read compatibility with older native completion markers. Never written by the launcher. */
 	boundary?: "agentfs-cli";
 	stopped?: string;
 	shutdownFailure?: string;
@@ -601,11 +609,10 @@ export interface NativeTerminal {
 export interface NativeOwnership {
 	/** Live child process-group authority only. Never reconstruct it from disk. */
 	signal: (signal: NodeJS.Signals | 0) => unknown;
-	verify: () => Promise<boolean>;
 }
 
 export interface NativeAuditLaunch {
-	route: NativeRoute;
+	route: NativeChatGPTRoute;
 	meta: RunMeta;
 	proc: ChildProcess;
 	completion: Promise<NativeTerminal>;

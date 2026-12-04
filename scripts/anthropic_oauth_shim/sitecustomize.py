@@ -24,7 +24,6 @@ from __future__ import annotations
 # pylint: disable=import-outside-toplevel,broad-exception-caught,protected-access
 import importlib.util
 import os
-from pathlib import Path
 import sys
 import time
 
@@ -356,34 +355,8 @@ def install_required_shim(*, require_hooks: bool = False) -> dict[str, bool]:
     return attestation
 
 
-def _install_agentfs_evidence_grant():
-    """Grant scratch writes at the OS boundary, not in Swival's tool roots."""
-    raw = os.environ.get("PI_SWIVAL_EVIDENCE_DIR", "").strip()
-    if not raw:
-        return
-    if Path(raw).is_symlink() or not Path(raw).is_dir():
-        raise RuntimeError("Invalid AgentFS evidence directory")
-    from swival import sandbox_agentfs
-    original = sandbox_agentfs.build_agentfs_argv
-    if not callable(original):
-        raise RuntimeError("AgentFS argv builder is unavailable")
-    if getattr(original, "_pi_swival_evidence_grant", False):
-        return
-    evidence_dir = str(Path(raw).resolve())
-
-    def _with_evidence_grant(**kwargs):
-        argv = original(**kwargs)
-        boundary = argv.index("--")
-        if not any(argv[i:i + 2] == ["--allow", evidence_dir] for i in range(boundary - 1)):
-            argv[boundary:boundary] = ["--allow", evidence_dir]
-        return argv
-
-    _with_evidence_grant._pi_swival_evidence_grant = True
-    sandbox_agentfs.build_agentfs_argv = _with_evidence_grant
-
-
 def _install_anthropic_shim():
-    """Interpreter-startup entry: mandatory in native and OAuth-bridged Swival children.
+    """Interpreter-startup entry: mandatory in OAuth-bridged Swival children.
 
     Tool/reviewer children inherit PYTHONPATH but may use a different Python;
     an interpreter without Swival installs nothing and stays silent.
@@ -395,14 +368,6 @@ def _install_anthropic_shim():
         or os.environ.get("PI_SWIVAL_NO_SELF_REVIEW") == "1"
         or bool(os.environ.get("GOOGLE_OAUTH_ACCESS_TOKEN", "").strip())
     )
-    if os.environ.get("PI_SWIVAL_EVIDENCE_DIR", "").strip():
-        try:
-            _install_agentfs_evidence_grant()
-        except Exception as exc:
-            raise SystemExit("PI_SWIVAL_SHIM_INSTALL_FAILED") from exc
-        if not (shim_required or os.environ.get("ANTHROPIC_API_KEY", "").startswith("sk-ant-oat")
-                or os.environ.get("ANTHROPIC_OAUTH_TOKEN", "").strip()):
-            return
     try:
         install_required_shim(require_hooks=shim_required)
     except Exception as exc:

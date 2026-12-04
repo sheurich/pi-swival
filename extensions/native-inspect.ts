@@ -11,10 +11,12 @@ import * as fsSync from "node:fs";
 import * as path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import {
+	NATIVE_CHATGPT_ENDPOINT,
 	NATIVE_COMPATIBILITY_MANIFEST,
 	NATIVE_FILE_LIMIT,
 	NATIVE_MAX_ENTRIES,
 	type NativeAuditResult,
+	type NativeChatGPTRoute,
 	type NativeRoute,
 	type NativeTerminal,
 } from "./contracts.js";
@@ -120,7 +122,7 @@ const explicitRouteFields = new Set(["profile", "provider", "model", "reasoningE
 	"maxOutputTokens", "maxTurns", "providerTimeout", "encryptSecrets"]);
 const routeFailure = () => new Error("Native audit configuration preflight failed: invalid or unsupported metadata. No native worker/provider was started.");
 
-/** Validate preflight route metadata, including the exact runtime the compatibility manifest pins. */
+/** Validate retained route metadata, including legacy providers and the pinned runtime. */
 export function parseNativeRoute(value: unknown): NativeRoute {
 	const allowedFields = new Set(["version", "runtime", "provider", "model", "endpoint", "profile", "reasoningEffort", "options", "selection", "reportIdentity",
 		...(isPlainRecord(value) && value.provider === "geap" ? ["project", "location"] : [])]);
@@ -171,10 +173,9 @@ const preflightReasons: Record<string, string> = {
 	PROFILE_UNAVAILABLE: "Selected profile is unavailable; no fallback.",
 	ROUTE_INCOMPLETE: "Configured provider and model are required; no implicit route or fallback.",
 	CREDENTIAL_INTERFACE_UNSUPPORTED: "Selected route needs an unsupported credential interface or grant.",
-	CREDENTIAL_UNAVAILABLE: "Selected provider credential is unavailable; no fallback.",
+	PROVIDER_UNSUPPORTED: "Native audit supports only the ChatGPT provider.",
 	MODEL_REPLACEMENT_UNCONTROLLABLE: "This runtime can replace the selected model after model-not-found; no launch.",
 	ROUTE_SELECTOR_UNSUPPORTED: "Automatic or multi-model selection is unsupported; select a concrete model.",
-	COMMAND_EXECUTION_REQUIRED: "Selected provider requires command execution, incompatible with commands-none.",
 	CONFIG_INVALID: "Native configuration is invalid or contains unknown requirements.",
 	RUNTIME_UNSUPPORTED: `Native runtime is unsupported; require Swival ${NATIVE_COMPATIBILITY_MANIFEST.swival} and LiteLLM ${NATIVE_COMPATIBILITY_MANIFEST.litellm}.`,
 	TRANSPORT_REQUIREMENT_UNSUPPORTED: "Unsupported native transport proxy requirements.",
@@ -187,7 +188,7 @@ const policyFields = new Set(["encrypt_secrets", "secret_shield", "llm_filter", 
 	"nono_profile", "nono_rollback", "nono_block_net", "nono_allow_domain", "nono_network_profile", "nono_credential", "nono_audit_integrity",
 	"web_search"]);
 
-export function parseNativePreflight(output: string, success: boolean): { route: NativeRoute; scope?: unknown; awsProfile?: string } {
+export function parseNativePreflight(output: string, success: boolean): { route: NativeChatGPTRoute; scope?: unknown } {
 	let value: unknown;
 	try { value = JSON.parse(output); } catch { throw routeFailure(); }
 	if (isPlainRecord(value) && value.ok === false && hasOnlyFields(value, new Set(["ok", "reason", "field"]))) {
@@ -199,9 +200,12 @@ export function parseNativePreflight(output: string, success: boolean): { route:
 		throw routeFailure();
 	}
 	if (!success || !isPlainRecord(value)) throw routeFailure();
-	const { scope, awsProfile, ...route } = value;
-	if (awsProfile !== undefined && (!routeIdentifier(awsProfile, 80) || route.provider !== "bedrock")) throw routeFailure();
-	return { route: parseNativeRoute(route), ...(scope === undefined ? {} : { scope }), ...(awsProfile === undefined ? {} : { awsProfile }) };
+	const { scope, ...metadata } = value;
+	if (metadata.provider !== "chatgpt" ||
+		(metadata.endpoint !== null && metadata.endpoint !== NATIVE_CHATGPT_ENDPOINT)) throw routeFailure();
+	const route = parseNativeRoute(metadata);
+	return { route: { ...route, provider: "chatgpt", endpoint: metadata.endpoint,
+		reportIdentity: { provider: "chatgpt", model: route.model } }, ...(scope === undefined ? {} : { scope }) };
 }
 
 // ----------------------------------------------- finding identity --
@@ -379,7 +383,7 @@ export async function inspectNativeAudit(artifactDir: string, exitCode: number):
 		const completed = readNativeTerminal(artifactDir);
 		if (!completed) return { status: "failed", error: "Native audit state is unknown: no valid terminal evidence." };
 		const failures = TERMINAL_DIAGNOSTICS.map((key) => completed[key]).filter(Boolean);
-		if (failures.length || completed.shutdown !== "verified" || completed.boundary !== "agentfs-cli") {
+		if (failures.length || completed.shutdown !== "verified") {
 			return { status: "failed", error: failures.join(" ") || "Native shutdown was not verified; resources are retained." };
 		}
 		if (exitCode !== 0 || completed.exitCode !== 0) return { status: "failed", error: "Native CLI exited unsuccessfully." };
@@ -397,7 +401,11 @@ export async function inspectNativeAudit(artifactDir: string, exitCode: number):
 		if (diagnostics.adjudicationRepairFailure) return { status: "partial", error: "Native adjudication completeness cannot be verified after exhausted format repair." };
 		if (diagnostics.expansionFailures > 0) return { status: "partial", error: "Native audit lost findings to unrecovered expansion failures." };
 		const route = parseNativeRoute(manifest.route);
-		if (manifest.sandbox !== "agentfs" || !/^native-[a-f0-9]{32}$/.test(manifest.session) ||
+		// Older records must still supply the legacy manifest and terminal pair.
+		const matchesLaunch = completed.boundary === "agentfs-cli"
+			? manifest.sandbox === "agentfs" && typeof manifest.session === "string" && /^native-[a-f0-9]{32}$/.test(manifest.session)
+			: manifest.sandbox === "builtin" && manifest.session === undefined;
+		if (!matchesLaunch ||
 			report.version !== 1 || report.task !== manifest.command || report.provider !== route.reportIdentity.provider ||
 			report.model !== route.reportIdentity.model ||
 			report.result?.outcome !== "success" || report.result.exit_code !== 0 ||

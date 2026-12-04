@@ -295,7 +295,7 @@ describe("synchronous run trace finalization", () => {
 
 	async function fixture(trace: string, onUpdate?: (update: any) => void, closeDelay = 150) {
 		root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "trace-run-test-")));
-		await preflightSwivalVersion(async () => "1.0.45");
+		await preflightSwivalVersion(async () => "1.9.8");
 		vi.mocked(spawn).mockImplementation(((exe: string, args: string[]) => {
 			const proc: any = new EventEmitter();
 			proc.stdout = new PassThrough(); proc.stderr = new PassThrough(); proc.stdin = new PassThrough();

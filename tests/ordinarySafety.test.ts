@@ -14,7 +14,7 @@ const defaultSpawnMock = ((executable: string, args: string[]) => {
 	proc.kill = vi.fn(); proc.unref = vi.fn();
 	let stdin = ""; proc.stdin.on("data", (chunk: Buffer) => { stdin += chunk.toString(); });
 	queueMicrotask(() => {
-		if (args.includes("--version")) proc.stdout.write("1.9.3");
+		if (args.includes("--version")) proc.stdout.write("1.9.8");
 		else {
 			const positional = args[args.indexOf("--") + 1];
 			// Async wrapper argv: [async-runner.cjs, "--scratch-dir", <scratch>, <artifactDir>, ...swivalArgs].
@@ -164,7 +164,7 @@ describe("conservative artifact pruning", () => {
 
 const envelope = "Delegated task (plain text):\n\n";
 describe("plain-text task delivery", () => {
-	it.each(["builtin", "agentfs", "ambient"])("wraps sync and async %s tasks while preserving metadata and literal chain substitution", async (sandbox) => {
+	it.each(["builtin", "ambient"] as const)("wraps sync and async %s tasks while preserving metadata and literal chain substitution", async (sandbox) => {
 		const f = fixture(); const agentDir = path.join(f.root, "agents"); const definitions = path.join(agentDir, "swival-agents");
 		fs.mkdirSync(definitions, { recursive: true }); vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
 		fs.writeFileSync(path.join(definitions, "literal.md"), ["---", "name: literal", "description: test", ...(sandbox === "ambient" ? [] : [`sandbox: ${sandbox}`]), "---", "test"].join("\n"));
@@ -175,7 +175,7 @@ describe("plain-text task delivery", () => {
 		expect(deliveries).toEqual([envelope + task, envelope + "!literal $100 $& $' $` literal $100 $& $' $`"]);
 		expect(result.details.results.map((r: any) => r.task)).toEqual([task, "!literal $100 $& $' $` literal $100 $& $' $`"]);
 		deliveries.length = 0;
-		const asyncAgent = { ...agent, ...(sandbox === "ambient" ? {} : { sandbox: sandbox as "builtin" | "agentfs" }) };
+		const asyncAgent = { ...agent, ...(sandbox === "ambient" ? {} : { sandbox }) };
 		const started = await runSingleSwivalAsync(f.root, [asyncAgent], agent.name, task, undefined, {}, f.artifactRoot);
 		expect(deliveries).toEqual([envelope + task]);
 		expect(JSON.parse(fs.readFileSync(path.join(started.artifactDir, "run-meta.json"), "utf8")).task).toBe(task);
@@ -262,7 +262,7 @@ describe("synchronous process-group cleanup and UTF-8 streaming", () => {
 			'import * as path from "node:path";',
 			'import { spawn } from "node:child_process";',
 			'const args = process.argv.slice(2);',
-			'if (args.includes("--version")) { process.stdout.write("1.9.3\\n"); process.exit(0); }',
+			'if (args.includes("--version")) { process.stdout.write("1.9.8\\n"); process.exit(0); }',
 			'const baseDir = args[args.indexOf("--base-dir") + 1];',
 			'const reportPath = args[args.indexOf("--report") + 1];',
 			'const pidFile = path.join(baseDir, "grandchild.pid");',
@@ -314,7 +314,7 @@ describe("synchronous process-group cleanup and UTF-8 streaming", () => {
 
 		let tool: any;
 		registerExtension({ registerTool: (value: any) => { tool = value; } } as any, { artifactRoot: f.artifactRoot });
-		const runPromise = tool.execute("sync-timeout", { agent: "swival", task: "hang", timeoutMs: 200 }, undefined, undefined, { cwd: f.root, hasUI: false });
+		const runPromise = tool.execute("sync-timeout", { agent: "swival", task: "hang", timeoutMs: 1_000 }, undefined, undefined, { cwd: f.root, hasUI: false });
 		const grandchildPid = await waitPidFile(path.join(f.root, "grandchild.pid"));
 		const result = await runPromise;
 
@@ -377,7 +377,7 @@ describe("synchronous process-group cleanup and UTF-8 streaming", () => {
 
 	it("fails closed when terminateProcessGroup cannot verify descendant shutdown despite leader exit 0", async () => {
 		const f = fixture();
-		await preflightSwivalVersion(async () => "1.9.3");
+		await preflightSwivalVersion(async () => "1.9.8");
 		const killSpy = vi.spyOn(process, "kill").mockImplementation(((targetPid: number) => {
 			if (targetPid === -43210) throw Object.assign(new Error("EPERM"), { code: "EPERM" });
 			return true;
@@ -412,7 +412,7 @@ describe("synchronous process-group cleanup and UTF-8 streaming", () => {
 
 	it.each(["timeout", "abort"] as const)("settles in bounded time with an explicit unverified-shutdown failure when a non-exiting child group throws EPERM on %s", async (trigger) => {
 		const f = fixture();
-		await preflightSwivalVersion(async () => "1.9.3");
+		await preflightSwivalVersion(async () => "1.9.8");
 		const killSpy = vi.spyOn(process, "kill").mockImplementation(((targetPid: number) => {
 			if (targetPid === -54321) throw Object.assign(new Error("EPERM"), { code: "EPERM" });
 			return true;
@@ -464,7 +464,7 @@ describe("synchronous process-group cleanup and UTF-8 streaming", () => {
 
 	it("preserves 4-byte UTF-8 characters split across separate stdout and stderr chunks", async () => {
 		const f = fixture();
-		await preflightSwivalVersion(async () => "1.9.3");
+		await preflightSwivalVersion(async () => "1.9.8");
 		const crab = Buffer.from("crab 🦀 ok\n", "utf8");
 		const splitIdx = crab.indexOf(0xf0) + 2;
 		vi.mocked(spawn).mockImplementation(((_exe: string, args: string[]) => {

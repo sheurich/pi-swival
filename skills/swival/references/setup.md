@@ -105,7 +105,7 @@ For ordinary Pi delegation, select non-builtin sandboxes explicitly. Use `sandbo
 
 ## Native audit prerequisites
 
-Native `/audit` requires the pinned runtime in the compatibility manifest in [auditing-with-swival](../../auditing-with-swival/SKILL.md), which also covers route admission, credential bridging, and snapshot isolation. Dynamic model-list providers (`generic`, `lmstudio`, `llamacpp`, `google`) are refused in native audit mode because upstream can substitute models on not-found errors.
+Native `/audit` accepts only ChatGPT and requires the pinned runtime. See [auditing-with-swival](../../auditing-with-swival/SKILL.md) for login, runtime compatibility, and snapshot isolation.
 
 ## Verify
 
@@ -117,7 +117,7 @@ swival --profile <name> --max-turns 2 --no-skills "Reply with exactly: OK"
 
 ## AWS SSO lifecycle hook
 
-With native Bedrock, an expiring SSO session is the most likely cause of a failed run. Swival's `lifecycle_command`, `lifecycle_fail_closed`, and `lifecycle_timeout` keys let a hook verify or refresh credentials before the agent starts.
+For ordinary Swival runs on Bedrock, an expired SSO session can cause the run to fail. Use Swival's lifecycle settings to verify or refresh credentials before the agent starts.
 
 ```toml
 lifecycle_command = "~/.config/swival/scripts/aws-sso-lifecycle.sh"

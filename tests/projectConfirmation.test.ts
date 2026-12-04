@@ -4,18 +4,24 @@ import { PassThrough } from "node:stream";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { mockOrdinaryAgentfsExecutables } from "./ordinaryAgentfsFixture.js";
 
-vi.mock("node:child_process", () => ({ spawn: vi.fn() }));
+vi.mock("node:child_process", async (importOriginal) => ({
+	...await importOriginal<typeof import("node:child_process")>(), spawn: vi.fn(),
+}));
 import { spawn } from "node:child_process";
 import registerExtension from "../extensions/index.js";
 
 describe("project-local agent confirmation", () => {
 	let tmp: string;
+	let agentfs: ReturnType<typeof mockOrdinaryAgentfsExecutables>;
 	const savedEnv = process.env.PI_SWIVAL_TRUST_PROJECT_AGENTS;
 
 	beforeEach(() => {
 		tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pi-swival-project-confirm-")));
 		delete process.env.PI_SWIVAL_TRUST_PROJECT_AGENTS;
+		agentfs = mockOrdinaryAgentfsExecutables();
+		vi.stubEnv("PATH", `${agentfs.bin}${path.delimiter}${process.env.PATH ?? ""}`);
 
 		vi.mocked(spawn).mockImplementation(((exe: string, args: string[]) => {
 			const proc: any = new EventEmitter();
@@ -26,7 +32,7 @@ describe("project-local agent confirmation", () => {
 			proc.unref = vi.fn();
 			queueMicrotask(() => {
 				if (args.includes("--version")) {
-					proc.stdout.write("1.0.45");
+					proc.stdout.write("1.9.8");
 				} else {
 					const reportIndex = args.indexOf("--report");
 					if (reportIndex >= 0) {
@@ -48,6 +54,8 @@ describe("project-local agent confirmation", () => {
 	});
 
 	afterEach(() => {
+		agentfs.cleanup();
+		vi.unstubAllEnvs();
 		if (savedEnv !== undefined) process.env.PI_SWIVAL_TRUST_PROJECT_AGENTS = savedEnv;
 		else delete process.env.PI_SWIVAL_TRUST_PROJECT_AGENTS;
 		fs.rmSync(tmp, { recursive: true, force: true });

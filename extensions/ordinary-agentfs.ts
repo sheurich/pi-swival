@@ -9,7 +9,6 @@ import {
 } from "./contracts.js";
 import { compareSemver, parseSemver, walkCanonicalPathSync } from "./paths.js";
 
-const FIRST_WITHOUT_INTERNAL_AGENTFS = "1.9.7";
 const LEGACY_OPTIONS = new Set(["--sandbox", "--sandbox-session", "--sandbox-strict-read", "--no-sandbox-auto-session"]);
 
 function externalAgentfsError(reason: string): never {
@@ -35,12 +34,11 @@ const within = (location: string, root: string) => {
 	return relative === "" || (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
 };
 
-/** Keep the old reports and lifecycle for the Swival releases that owned this boundary. */
 export function externalAgentfsLaunch(plan: LaunchPlan, swivalVersion: string | undefined,
 	evidenceDir: string, home: string): LaunchPlan | undefined {
-	if (!plan.sandbox.agentFsRequested || !swivalVersion || compareSemver(swivalVersion, FIRST_WITHOUT_INTERNAL_AGENTFS) < 0) return;
+	if (!plan.sandbox.agentFsRequested) return;
 	const supported = NATIVE_COMPATIBILITY_MANIFEST.swival;
-	if (parseSemver(swivalVersion)?.join(".") !== supported) {
+	if (!swivalVersion || parseSemver(swivalVersion)?.join(".") !== supported) {
 		externalAgentfsError(`The external launcher is verified with Swival ${supported}.`);
 	}
 	if (plan.sandbox.network === "none") {
@@ -61,7 +59,6 @@ export function externalAgentfsLaunch(plan: LaunchPlan, swivalVersion: string | 
 	delete env.SWIVAL_AGENTFS_ACTIVE;
 	delete env.SWIVAL_AGENTFS_VERSION;
 	delete env.SWIVAL_AGENTFS_SESSION;
-	delete env.PI_SWIVAL_EVIDENCE_DIR;
 	const search = env.PATH ?? "";
 	const agentfs = executable("agentfs", search, base);
 	const swival = executable("swival", search, base);

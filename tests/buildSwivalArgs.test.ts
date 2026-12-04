@@ -200,13 +200,6 @@ describe("buildSwivalArgs", () => {
 		expect(args).not.toContain("--no-web-search");
 	});
 
-	it("omits --no-web-search when installedSwivalVersion is older than 1.9.0", () => {
-		const pre19Args = buildSwivalArgs(makeAgent(), "/tmp/r.json", "/cwd", { installedSwivalVersion: "1.0.48" });
-		expect(pre19Args).not.toContain("--no-web-search");
-		const v19Args = buildSwivalArgs(makeAgent(), "/tmp/r.json", "/cwd", { installedSwivalVersion: "1.9.0" });
-		expect(v19Args).toContain("--no-web-search");
-	});
-
 	it("omits --no-history / --no-continue / --no-memory when agent opts out", () => {
 		const args = buildSwivalArgs(
 			makeAgent({ noHistory: false, noContinue: false, noMemory: false }),

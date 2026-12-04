@@ -53,14 +53,14 @@ describe("durable async runner", () => {
 		expect(fs.readdirSync(artifacts).filter((name) => name.includes(".tmp"))).toEqual([]);
 	});
 
-	it("records effective AgentFS intent and immediate completion through the production producer", async () => {
+	it("records immediate completion through the production producer", async () => {
 		const root = makeTmp("pi-swival-async-producer-");
 		const bin = path.join(root, "bin");
 		const artifacts = path.join(root, "artifacts");
 		fs.mkdirSync(bin);
 		fs.mkdirSync(artifacts);
 		const fakeSwival = path.join(bin, "swival");
-		fs.writeFileSync(fakeSwival, '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "1.0.45"; exit 0; fi\nexit 0\n', { mode: 0o755 });
+		fs.writeFileSync(fakeSwival, '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "1.9.8"; exit 0; fi\nexit 0\n', { mode: 0o755 });
 		const originalPath = process.env.PATH;
 		process.env.PATH = `${bin}:${originalPath ?? ""}`;
 		try {
@@ -70,11 +70,11 @@ describe("durable async runner", () => {
 				systemPrompt: "",
 				source: "user",
 				filePath: path.join(root, "immediate.md"),
-				extraArgs: ["--sandbox", "agentfs"],
+				sandbox: "builtin",
 			};
 			const started = await runSingleSwivalAsync(root, [agent], agent.name, "task", undefined, {}, artifacts);
 			const meta = JSON.parse(fs.readFileSync(path.join(started.artifactDir, "run-meta.json"), "utf-8"));
-			expect(meta.agentFsRequested).toBe(true);
+			expect(meta.agentFsRequested).toBe(false);
 			await waitForFile(path.join(started.artifactDir, "completed.json"));
 			expect(JSON.parse(fs.readFileSync(path.join(started.artifactDir, "completed.json"), "utf-8"))).toMatchObject({
 				exitCode: 0,
@@ -91,7 +91,7 @@ describe("durable async runner", () => {
 		fs.mkdirSync(bin);
 		fs.mkdirSync(artifacts);
 		const fakeSwival = path.join(bin, "swival");
-		fs.writeFileSync(fakeSwival, "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"1.0.45\"; exit 0; fi\ntrap '' TERM\nwhile :; do sleep 1; done\n", { mode: 0o755 });
+		fs.writeFileSync(fakeSwival, "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"1.9.8\"; exit 0; fi\ntrap '' TERM\nwhile :; do sleep 1; done\n", { mode: 0o755 });
 		const originalPath = process.env.PATH;
 		process.env.PATH = `${bin}:${originalPath ?? ""}`;
 		const originalTmp = process.env.TMPDIR;
