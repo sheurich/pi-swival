@@ -34,7 +34,7 @@ describe("completed async AgentFS enforcement", () => {
 		expect(enforced.report?.answer).toBe("completed answer");
 	});
 
-	it("preserves a completed AgentFS report with re-exec evidence", () => {
+	it("preserves a completed AgentFS report with bootstrap evidence", () => {
 		const report = makeReport({ mode: "agentfs", agentfs_version: "0.6.4" });
 		const enforced = enforceCompletedAsyncAgentFs({ agentFsRequested: true }, report);
 

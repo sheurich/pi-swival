@@ -51,7 +51,7 @@ async function startOrdinary(name: string) {
 	fs.writeFileSync(path.join(bin, "swival"), `#!${process.execPath}
 import fs from "node:fs";
 import path from "node:path";
-if (process.argv.includes("--version")) { console.log("1.0.46"); process.exit(0); }
+if (process.argv.includes("--version")) { console.log("1.9.8"); process.exit(0); }
 const report = process.argv[process.argv.indexOf("--report") + 1];
 const dir = ${JSON.stringify(f.root)}; // Fixture IPC is independent of report storage.
 fs.writeFileSync(path.join(dir, "ready"), "ready");

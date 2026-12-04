@@ -40,10 +40,8 @@ const HISTORICAL_RESOLUTION_BASE = process.cwd();
 const SANDBOX_LABELS = { agentfs: "AgentFS", nono: "Nono" } as const;
 
 /**
- * `report.sandbox.mode` is copied from argv and proves nothing. Only the
- * re-exec-only version field (`agentfs_version` / `nono_version`) is evidence
- * that the requested sandbox actually engaged. Returns undefined when the
- * sandbox was not requested or the evidence is present.
+ * The reported mode alone does not confirm bootstrap. Also require the
+ * version that the AgentFS launcher or Swival's nono bootstrap records.
  */
 export function verifySandboxBootstrap(
 	mode: "agentfs" | "nono",
@@ -52,7 +50,7 @@ export function verifySandboxBootstrap(
 ): FailureReason | undefined {
 	if (!requested) return undefined;
 	const label = SANDBOX_LABELS[mode];
-	const engagement = mode === "agentfs" ? "the re-exec into the overlay" : "nono sandbox engagement";
+	const engagement = mode === "agentfs" ? "AgentFS sandbox engagement" : "nono sandbox engagement";
 	if (!report) {
 		return { code: "config_error", text: `${label} sandbox was requested but no report was produced, so ${engagement} cannot be confirmed.` };
 	}
@@ -64,7 +62,7 @@ export function verifySandboxBootstrap(
 		return {
 			code: "config_error",
 			text: mode === "agentfs"
-				? "AgentFS sandbox was requested and report.sandbox.mode says \"agentfs\", but sandbox.agentfs_version (re-exec-only evidence) is absent, so the overlay re-exec cannot be confirmed."
+				? 'AgentFS sandbox was requested and report.sandbox.mode says "agentfs", but sandbox.agentfs_version is absent, so AgentFS sandbox engagement cannot be confirmed.'
 				: 'Nono sandbox was requested and report.sandbox.mode says "nono", but sandbox.nono_version is absent, so nono sandbox engagement cannot be confirmed.',
 		};
 	}

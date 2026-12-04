@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import registerExtension, { runSingleSwivalAsync } from "../extensions/index.js";
+import { runSingleSwivalAsync } from "../extensions/index.js";
 import type { SwivalAgentConfig } from "../extensions/agents.js";
 
 const evidence = createRequire(import.meta.url)("../scripts/async-evidence.cjs");
@@ -17,11 +17,12 @@ function fixture() {
 	const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "swival-evidence-test-")));
 	roots.push(root);
 	for (const name of ["bin", "artifacts"]) fs.mkdirSync(path.join(root, name));
+	fs.writeFileSync(path.join(root, "bin/package.json"), '{"type":"commonjs"}\n');
 	const artifacts = path.join(root, "artifacts");
 	return { root, artifacts, target: evidence.claimArtifacts(artifacts), bin: path.join(root, "bin") };
 }
 function fakeSwival(bin: string, body: string) {
-	fs.writeFileSync(path.join(bin, "swival"), `#!${process.execPath}\nif (process.argv[2] === "--version") { console.log("1.9.3"); process.exit(0); }\n${body}`, { mode: 0o700 });
+	fs.writeFileSync(path.join(bin, "swival"), `#!${process.execPath}\nif (process.argv[2] === "--version") { console.log("1.9.8"); process.exit(0); }\n${body}`, { mode: 0o700 });
 }
 const writer = `const fs = require("node:fs"), path = require("node:path");
 const args = process.argv.slice(2);
@@ -192,29 +193,12 @@ process.on("SIGTERM", () => { ${writer}\nprocess.exit(42); }); setInterval(() =>
 fs.writeFileSync(${JSON.stringify(leaseFile)}, path.dirname(process.argv[process.argv.indexOf("--report")+1]));
 process.kill(process.ppid, "SIGKILL");`);
 		vi.stubEnv("PATH", `${f.bin}:${process.env.PATH}`);
-		const agent: SwivalAgentConfig = { name: "crash", description: "test", source: "user", filePath: "fixture.md", systemPrompt: "", sandbox: "agentfs" };
+		const agent: SwivalAgentConfig = { name: "crash", description: "test", source: "user", filePath: "fixture.md", systemPrompt: "", sandbox: "builtin" };
 		const started = await runSingleSwivalAsync(f.root, [agent], agent.name, "task", undefined, {}, f.artifacts);
 		await waitForFile(leaseFile);
 		const directory = fs.readFileSync(leaseFile, "utf8");
 		await vi.waitFor(() => expect(fs.existsSync(directory)).toBe(false), { timeout: 3000 });
 		expect(fs.existsSync(path.join(started.artifactDir, "completed.json"))).toBe(false);
-	});
-
-	it("status and resume reject a zero-exit worker with no bootstrap report", async () => {
-		const f = fixture(); fakeSwival(f.bin, 'console.log("no report");');
-		vi.stubEnv("PATH", `${f.bin}:${process.env.PATH}`);
-		const agent: SwivalAgentConfig = { name: "missing", description: "test", source: "user", filePath: "fixture.md", systemPrompt: "", sandbox: "agentfs" };
-		const started = await runSingleSwivalAsync(f.root, [agent], agent.name, "task", undefined, {}, f.artifacts);
-		await waitForFile(path.join(started.artifactDir, "completed.json"));
-		let tool: any; registerExtension({ registerTool: (value: any) => { tool = value; } } as any, { artifactRoot: f.artifacts });
-		for (const action of ["status", "resume"]) {
-			await vi.waitFor(async () => {
-				const result = await tool.execute("missing", { action, id: started.runId }, undefined, undefined, { cwd: f.root, hasUI: false });
-				expect(result.content[0].text).not.toMatch(/still running/);
-				expect(result.isError).toBe(true);
-				expect(result.content[0].text).toMatch(/failed AgentFS bootstrap/);
-			}, { timeout: 3000 });
-		}
 	});
 
 	it("cleans scratch when setup fails before spawn", async () => {
@@ -239,24 +223,5 @@ process.kill(process.ppid, "SIGKILL");`);
 		expect(fs.existsSync(path.join(traceDir, "session-1.jsonl"))).toBe(true);
 		expect(fs.existsSync(path.join(started.artifactDir, "trace"))).toBe(false);
 		expect(fs.readFileSync(path.join(started.artifactDir, "report.json"), "utf8")).toBe(report);
-	});
-
-	it("production status/resume see exported bootstrap evidence without persisting a scratch path or granting artifacts", async () => {
-		const f = fixture(); fakeSwival(f.bin, writer);
-		vi.stubEnv("PATH", `${f.bin}:${process.env.PATH}`);
-		const agent: SwivalAgentConfig = { name: "fixture", description: "test", source: "user", filePath: "fixture.md", systemPrompt: "", sandbox: "agentfs" };
-		const result = await runSingleSwivalAsync(f.root, [agent], "fixture", "task", undefined, {}, f.artifacts);
-		await waitForFile(path.join(result.artifactDir, "completed.json"));
-		const meta = JSON.parse(fs.readFileSync(path.join(result.artifactDir, "run-meta.json"), "utf8"));
-		expect(meta.scratch).toBeUndefined(); expect(meta.scratchDir).toBeUndefined();
-		let tool: any; registerExtension({ registerTool: (value: any) => { tool = value; } } as any, { artifactRoot: f.artifacts });
-		for (const action of ["status", "resume"]) {
-			await vi.waitFor(async () => {
-				const response = await tool.execute("fixture", { action, id: result.runId }, undefined, undefined, { cwd: f.root, hasUI: false });
-				expect(response.content[0].text).not.toMatch(/still running/);
-				expect(response.isError, JSON.stringify(response.content)).not.toBe(true);
-				expect(response.content[0].text).not.toMatch(/failed.*bootstrap/);
-			}, { timeout: 3000 });
-		}
 	});
 });

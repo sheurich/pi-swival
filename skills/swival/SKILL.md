@@ -230,7 +230,7 @@ See [auditing-with-swival](../auditing-with-swival/SKILL.md) for route admission
 
 ## Version Preflight & Troubleshooting
 
-The extension requires Swival `>= 1.0.44` and recommends `1.9.8`. Refresh short-lived cloud credentials (AWS SSO, `gcloud auth application-default login`) before dispatch because bundled agents pass `--no-lifecycle`.
+The extension requires Swival `>= 1.9.8`. AgentFS launches require Swival `1.9.8` for private hooks. Refresh short-lived cloud credentials (AWS SSO, `gcloud auth application-default login`) before dispatch because bundled agents pass `--no-lifecycle`.
 
 | Error | Remedy |
 |-------|--------|
