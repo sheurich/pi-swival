@@ -1,7 +1,7 @@
 """Offline released-CLI, source-only tools, routing, and standard auth fixtures.
 
 All HTTP responses and LLM calls are synthetic. The CLI sandbox bootstrap is
-stubbed here; nativeAgentfs.test.ts separately exercises the real bootstrap.
+stubbed here; nativeIntegration.test.ts separately exercises the real bootstrap.
 """
 # pylint: disable=protected-access,import-outside-toplevel,missing-function-docstring
 # pylint: disable=too-many-locals,too-many-statements,too-many-public-methods
@@ -99,7 +99,6 @@ class NativeEntryTests(unittest.TestCase):
     def cli(self, diagnostic_path=None, all_files=True):
         """Real CLI parsing and native phases; synthetic bootstrap/transport only."""
         command = "/audit " + ("--all " if all_files else "") + "--workers 1 --patch-max-turns 5"
-        session = "native-" + "1" * 32
         argv = [
             "swival", "--base-dir", str(self.repo), "--sandbox", "builtin",
             "--network", "provider-only", "--commands", "none", "--files", "some",
@@ -125,8 +124,7 @@ class NativeEntryTests(unittest.TestCase):
             Path(diagnostic_path).write_text(text, encoding="utf-8")
         losses = sum(int(match[0]) for match in re.findall(
             r"([0-9]+)/([0-9]+) expansion\(s\) failed, ([0-9]+) finding\(s\) retained", text))
-        return {"status": "completed", "expansionFailures": losses, "command": command,
-            "session": session}
+        return {"status": "completed", "expansionFailures": losses, "command": command}
 
     def export_finding(self, export, state_path, state, result):
         export = Path(export)
@@ -141,7 +139,7 @@ class NativeEntryTests(unittest.TestCase):
         (export / "manifest.json").write_text(json.dumps({
             "snapshotCommit": state["scope"]["commit"],
             "files": state["scope"]["tracked_files"], "scope": state["scope"], "route": route,
-            "sandbox": "agentfs", "session": result["session"], "command": result["command"],
+            "sandbox": "builtin", "command": result["command"],
                 "audit": {"all": "--all" in result["command"].split()}}))
         (export / "evidence" / "native-cli-report.json").write_text(json.dumps(report))
         # Synthetic shutdown/diagnostic envelope only. Terminal adjudication tests
@@ -151,8 +149,7 @@ class NativeEntryTests(unittest.TestCase):
             "adjudicationFailure": False, "adjudicationRepairFailure": False,
             "expansionFailures": result["expansionFailures"]}))
         (export / "completed.json").write_text(json.dumps({"exitCode": 0,
-            "exitedAt": "2026-01-01T00:00:00.000Z", "shutdown": "verified",
-                "boundary": "agentfs-cli"}))
+            "exitedAt": "2026-01-01T00:00:00.000Z", "shutdown": "verified"}))
 
     def test_released_zero_finding_cli(self):
         calls = []

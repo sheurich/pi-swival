@@ -80,7 +80,7 @@ function lineage(scenario: string, artifactPairMode?: ArtifactPairMode, patchCon
 	const prepared = completeNativeFixture(root);
 	prepared.write("evidence/native-state/abc12345/state.json", artifactPairMode ? state : JSON.parse(generated.persisted_state_text ?? JSON.stringify(state)));
 	prepared.write("manifest.json", { snapshotCommit: commit, files: scope.tracked_files, scope,
-		sandbox: "agentfs", session: prepared.session, command: prepared.command, audit: { all: true }, route: prepared.route });
+		sandbox: "builtin", command: prepared.command, audit: { all: true }, route: prepared.route });
 	fs.writeFileSync(path.join(root, "run-meta.json"), JSON.stringify({ runId, artifactDir: root,
 		nativeAuditRequested: true, startedAt: Date.now(), agent: "native-audit", task: "/audit" }));
 	let tool: any;
@@ -141,7 +141,7 @@ describe("released Swival finding lineage", () => {
 		const report = JSON.parse(fs.readFileSync(path.join(root, "evidence", "native-cli-report.json"), "utf8"));
 		f.write("evidence/native-cli-report.json", { ...report, task: command });
 		f.write("manifest.json", { snapshotCommit: f.scope.commit, files: f.scope.tracked_files, scope: f.scope,
-			sandbox: "agentfs", session: f.session, command, audit: { all: false }, route: f.route });
+			sandbox: "builtin", command, audit: { all: false }, route: f.route });
 		expect(await inspectNativeAudit(root, 0)).toMatchObject({ status: "partial", error: expect.stringMatching(/truncated coverage/) });
 		// Counterfactual control: only the released truncation metric prevents completion.
 		f.write("evidence/native-state/abc12345/state.json", { ...generated.persisted_state,

@@ -51,10 +51,10 @@ describe("CI hardening", () => {
 		expect(step.run.indexOf("sha256sum -c -")).toBeLessThan(step.run.indexOf("tar -xJf"));
 	});
 
-	it("installs digest-pinned nono before the native gate requires provider-only isolation", () => {
-		const steps = jobs.agentfs.steps;
+	it("installs digest-pinned nono before native integration in the test job", () => {
+		const steps = jobs.test.steps;
 		const install = steps.findIndex((step: any) => step.name === "Install pinned nono");
-		const native = steps.findIndex((step: any) => step.run === "npm run native-agentfs-integration");
+		const native = steps.findIndex((step: any) => step.name === "Native audit integration without AgentFS");
 		expect(install).toBeGreaterThanOrEqual(0);
 		expect(install).toBeLessThan(native);
 		const run = steps[install].run;
@@ -85,10 +85,10 @@ describe("CI hardening", () => {
 		}
 		const steps = jobs.agentfs.steps;
 		const canary = steps.findIndex((step: any) => step.run === "npm run agentfs-integration");
-		const native = steps.findIndex((step: any) => step.run === "npm run native-agentfs-integration");
+		const evidence = steps.findIndex((step: any) => step.run === "npm test -- asyncEvidenceAgentfs.test.ts");
 		expect(steps[canary].env.REQUIRE_AGENTFS).toBe("1");
-		expect(native).toBeGreaterThan(canary);
-		expect(steps.findIndex((step: any) => step.run === "./tests/setup.sh")).toBeLessThan(native);
+		expect(evidence).toBeGreaterThan(canary);
+		expect(steps.findIndex((step: any) => step.run === "./tests/setup.sh")).toBeLessThan(evidence);
 	});
 });
 

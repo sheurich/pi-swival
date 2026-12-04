@@ -301,7 +301,7 @@ export default function (pi: ExtensionAPI, options: SwivalExtensionOptions = {})
 			"Delegate a task to a swival subprocess with its built-in reviewer loop.",
 			"Use action:list for a bounded capability catalogue without launching Swival.",
 			"Modes: single (agent + task), parallel (tasks array), chain (sequential with '{previous}' substitution), or native audit (audit object).",
-			"Native mode uses synchronous upstream AgentFS CLI and provider-only policy for source-only verification. Native async is unsupported.",
+			"Native mode uses synchronous upstream Swival CLI and provider-only tool policy for source-only verification. Native async is unsupported.",
 			"Ordinary async supports single only; resume retrieves completed output, live steering is unsupported, and interrupt is same-process only.",
 			"Bundled agents work out of the box; override or extend via ~/.pi/agent/swival-agents/ (user) or .pi/swival-agents/ (project).",
 			"Use this when you want the reviewer loop, test-as-contract, sandbox overlay, or secret encryption to wrap the subagent's work.",

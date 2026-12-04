@@ -1,7 +1,6 @@
 /**
  * Native audit trust boundary: runtime capture, trusted-path and Git
- * validation, AgentFS write-root isolation, credential-state inspection,
- * and import of the committed tree into an independent snapshot repository.
+ * validation, ChatGPT auth store validation, and committed snapshot import.
  */
 
 import { execFile } from "node:child_process";
@@ -46,7 +45,7 @@ export function captureNativeRuntime(configuredPython?: string): NativeRuntime {
 		} catch { /* unavailable installation */ }
 	}
 	if (!python || !path.isAbsolute(python) || !/^python(?:\d+(?:\.\d+)*)?$/.test(path.basename(python))) python = undefined;
-	return { python, cli, agentfs: executable("agentfs"), nono: executable("nono"), git: executable("git"),
+	return { python, cli, nono: executable("nono"), git: executable("git"),
 		searchPath: process.env.PATH, environment: { ...process.env } };
 }
 
@@ -96,25 +95,6 @@ export async function assertTrustedRuntimePath(location: string, roots: string[]
 	}
 }
 
-/** AgentFS v0.6.4 cli/src/sandbox/darwin.rs:98–157, commit 3a5ed2b88e5d. */
-export function agentfsDarwinWriteRoots(home: string, session: string): string[] {
-	return ["/private/tmp", "/tmp", "/var/tmp", "/private/var/folders", "/dev", "/private/var/db/mds",
-		path.join(home, "Library"), "/Library/Preferences", "/Library/Keychains",
-		path.join(home, ".agentfs", "run", session)];
-}
-
-export async function assertNativeSourceIsolation(protectedRoots: string[], writableRoots: string[]): Promise<void> {
-	const protectedPaths = await Promise.all(protectedRoots.map((root) => fs.realpath(root)));
-	for (const writable of writableRoots) {
-		const target = await canonicalFuturePath(writable);
-		for (const source of protectedPaths) {
-			if (await pathIsWithin(source, target) || await pathIsWithin(target, source)) {
-				throw new Error("Native source/Git overlaps an upstream built-in writable path. Use a repository outside AgentFS write exceptions.");
-			}
-		}
-	}
-}
-
 // -------------------------------------------------------- credentials --
 
 /** Validate metadata only; never read, copy, or export an authentication record. */
@@ -134,14 +114,13 @@ export async function prepareNativeAuthStore(input: NodeJS.ProcessEnv, forbidden
 	}
 	for (const broad of broadRoots) {
 		if (broad.toLowerCase() === directory.toLowerCase() || await pathIsWithin(broad, directory)) {
-			throw new Error("Native auth refuses a broad directory grant.");
+			throw new Error("Native auth refuses a broad directory.");
 		}
 	}
 	// Reserve future runtime state before creating an otherwise empty auth store.
 	const authPath = await canonicalFuturePath(directory);
-	const reservedRoots = [...forbiddenRoots, path.join(home, ".agentfs"), path.join(home, ".pi"),
-		input.XDG_CACHE_HOME ?? path.join(home, ".cache"), ...(input.TMPDIR ? [input.TMPDIR] : []),
-		...agentfsDarwinWriteRoots(home, "")];
+	const reservedRoots = [...forbiddenRoots, path.join(home, ".pi"),
+		input.XDG_CACHE_HOME ?? path.join(home, ".cache"), ...(input.TMPDIR ? [input.TMPDIR] : [])];
 	for (const root of reservedRoots) {
 		const reserved = await canonicalFuturePath(root);
 		const foldedAuth = authPath.toLowerCase(); const foldedRoot = reserved.toLowerCase();

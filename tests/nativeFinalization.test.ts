@@ -27,7 +27,7 @@ function fixture() {
 	fs.writeFileSync(path.join(runDir, "evidence", "native-result.json"), '{"status":"partial"}');
 	return { runDir, state, findings };
 }
-const absent = { verify: async () => true, signal: () => { throw Object.assign(new Error("absent"), { code: "ESRCH" }); } };
+const absent = { signal: () => { throw Object.assign(new Error("absent"), { code: "ESRCH" }); } };
 afterEach(() => {
 	vi.restoreAllMocks(); syncBuiltinESMExports();
 	for (const child of children.splice(0)) if (child.pid) {
@@ -37,25 +37,20 @@ afterEach(() => {
 });
 
 describe("native-audit shared finalization", () => {
-	it("retains AgentFS resources when group ESRCH lacks live AgentFS session teardown proof", async () => {
+	it("exports evidence only after the live group is absent", async () => {
 		const f = fixture();
-		fs.writeFileSync(path.join(f.runDir, "request.json"), JSON.stringify({ sandbox: "agentfs" }));
-		const term = await finalizeNativeAudit({ runDir: f.runDir, ownership: { signal: absent.signal } }, { exitCode: 0 });
-		expect(term.shutdown).toBe("unverified"); expect(term.exitCode).toBe(1);
-		expect(fs.existsSync(path.join(f.runDir, "snapshot"))).toBe(true);
-		expect(fs.existsSync(path.join(f.runDir, "evidence", "native-state"))).toBe(false);
+		let probes = 0;
+		const term = await finalizeNativeAudit({ runDir: f.runDir, ownership: { signal: (signal) => {
+			expect(signal).toBe(0);
+			expect(fs.existsSync(path.join(f.runDir, "evidence", "native-state"))).toBe(false);
+			if (++probes === 2) absent.signal();
+		} } }, { exitCode: 0 });
+		expect(probes).toBe(2);
+		expect(term).toMatchObject({ exitCode: 0, shutdown: "verified" });
+		expect(term).not.toHaveProperty("boundary");
+		expect(fs.existsSync(path.join(f.runDir, "evidence", "native-state"))).toBe(true);
 	});
 
-	it("exports AgentFS evidence only after live AgentFS session teardown proof", async () => {
-		const f = fixture();
-		fs.writeFileSync(path.join(f.runDir, "request.json"), JSON.stringify({ sandbox: "agentfs" }));
-		let checked = false;
-		const term = await finalizeNativeAudit({ runDir: f.runDir, ownership: { ...absent,
-			verify: async () => { expect(fs.existsSync(path.join(f.runDir, "evidence", "native-state"))).toBe(false); checked = true; return true; },
-		} }, { exitCode: 0 });
-		expect(checked).toBe(true); expect(term.shutdown).toBe("verified");
-		expect(fs.existsSync(path.join(f.runDir, "snapshot"))).toBe(false);
-	});
 	it.each([
 		["absent", undefined, "completed"], ["zero", 0, "completed"],
 		["positive", 1, "partial"], ["negative", -1, "partial"], ["fraction", 0.5, "partial"],
@@ -70,9 +65,8 @@ describe("native-audit shared finalization", () => {
 			path.join(f.runDir, "snapshot", "native-cli-report.json"));
 		fs.rmSync(path.join(f.runDir, "evidence", "native-state"), { recursive: true });
 		fs.rmSync(path.join(f.runDir, "completed.json"));
-		fs.writeFileSync(path.join(f.runDir, "request.json"), JSON.stringify({ sandbox: "agentfs" }));
 		const term = await finalizeNativeAudit({ runDir: f.runDir, ownership: absent }, { exitCode: 0 });
-		expect(term).toMatchObject({ exitCode: 0, shutdown: "verified", boundary: "agentfs-cli" });
+		expect(term).toMatchObject({ exitCode: 0, shutdown: "verified" });
 		expect(JSON.parse(fs.readFileSync(path.join(prepared.stateDir, "state.json"), "utf8")).metrics).toEqual(metrics);
 		const result = await inspectNativeAudit(f.runDir, 0);
 		expect(result.status).toBe(status);
@@ -129,7 +123,7 @@ describe("native-audit shared finalization", () => {
 	 * `gone` is a wall-clock duration or, when given a function, a probe-count predicate. */
 	const reapingGroup = (gone: number | ((probe: number) => boolean)) => {
 		const deadline = Date.now() + (typeof gone === "number" ? gone : 0); const signals: (NodeJS.Signals | 0)[] = [];
-		return { signals, ownership: { verify: async () => true, signal: (signal: NodeJS.Signals | 0) => {
+		return { signals, ownership: { signal: (signal: NodeJS.Signals | 0) => {
 			signals.push(signal);
 			if (typeof gone === "function" ? gone(signals.length) : Date.now() >= deadline) throw Object.assign(new Error("absent"), { code: "ESRCH" });
 		} } };
@@ -137,7 +131,7 @@ describe("native-audit shared finalization", () => {
 	it("lets a naturally exited group finish reaping its helpers before treating members as leaked descendants", async () => {
 		const f = fixture(); const group = reapingGroup(50);
 		const term = await finalizeNativeAudit({ runDir: f.runDir, ownership: group.ownership }, { exitCode: 0 });
-		expect(term).toMatchObject({ exitCode: 0, shutdown: "verified", boundary: "agentfs-cli" });
+		expect(term).toMatchObject({ exitCode: 0, shutdown: "verified" });
 		expect(term.stopped).toBeUndefined();
 		expect(group.signals.length).toBeGreaterThan(1); expect(new Set(group.signals)).toEqual(new Set([0]));
 		expect(fs.existsSync(path.join(f.runDir, "evidence", "native-cli-report.json"))).toBe(true);
@@ -175,7 +169,7 @@ describe("native-audit shared finalization", () => {
 			{ detached: true, stdio: ["ignore", "ignore", "ignore", "ipc"] }); children.push(child);
 		await new Promise<void>((resolve) => child.once("message", () => resolve()));
 		const signals: (NodeJS.Signals | 0)[] = [];
-		const term = await finalizeNativeAudit({ runDir: f.runDir, ownership: { verify: async () => true, signal: (signal: NodeJS.Signals | 0) => {
+		const term = await finalizeNativeAudit({ runDir: f.runDir, ownership: { signal: (signal: NodeJS.Signals | 0) => {
 			signals.push(signal); return process.kill(-child.pid!, signal);
 		} } }, { exitCode: 1, stopped: "Native audit was interrupted." });
 		expect(signals).toContain("SIGTERM"); expect(signals).toContain("SIGKILL");
@@ -342,33 +336,16 @@ describe("native-audit shared finalization", () => {
 		expect(term.shutdownFailure).toBeUndefined(); expect(fs.existsSync(path.join(f.runDir, "snapshot"))).toBe(false);
 	});
 
-	it("never deletes a legacy AgentFS session from native finalization options", async () => {
-		const f = fixture();
-		const sessionDir = path.join(f.runDir, "legacy-session"); fs.mkdirSync(sessionDir);
-		fs.writeFileSync(path.join(sessionDir, "keep"), "unchanged");
-		await finalizeNativeAudit({ runDir: f.runDir, ownership: absent, sessionDir, sessionOwned: true }, { exitCode: 1 });
-		expect(fs.readFileSync(path.join(sessionDir, "keep"), "utf8")).toBe("unchanged");
-	});
-
-	it("preserves pre-existing sessions rather than claiming cleanup ownership", async () => {
-		const f = fixture();
-		const sessionDir = path.join(f.runDir, "existing-session"); fs.mkdirSync(sessionDir);
-		fs.writeFileSync(path.join(sessionDir, "keep"), "existing");
-		const term = await finalizeNativeAudit({ runDir: f.runDir, sessionDir, sessionOwned: false },
-			{ exitCode: 1, stopped: "Refusing to reuse an existing AgentFS session." });
-		expect(term.shutdown).toBe("unverified"); expect(fs.readFileSync(path.join(sessionDir, "keep"), "utf8")).toBe("existing");
-	});
-
-	it("does not traverse unsafe session ancestors during owned-resource cleanup", async () => {
-		const f = fixture();
-		const external = path.join(f.runDir, "external"); const actualSession = path.join(external, "fresh-session");
-		fs.mkdirSync(actualSession, { recursive: true }); fs.writeFileSync(path.join(actualSession, "keep"), "unchanged");
-		const link = path.join(f.runDir, "linked-session-root"); fs.symlinkSync(external, link);
-		const sessionDir = path.join(link, "fresh-session");
-		const term = await finalizeNativeAudit({ runDir: f.runDir, ownership: absent, sessionDir, sessionOwned: true }, { exitCode: 1 });
-		expect(term.cleanupFailure).toBeUndefined();
-		expect(fs.existsSync(sessionDir)).toBe(true);
-		expect(fs.readFileSync(path.join(actualSession, "keep"), "utf8")).toBe("unchanged");
+	it("reads legacy AgentFS completion evidence only with its matching manifest", async () => {
+		const f = fixture(); const prepared = completeNativeFixture(f.runDir);
+		const terminal = { ...readNativeTerminal(f.runDir), boundary: "agentfs-cli" };
+		const manifest = JSON.parse(fs.readFileSync(path.join(f.runDir, "manifest.json"), "utf8"));
+		prepared.write("completed.json", terminal);
+		expect((await inspectNativeAudit(f.runDir, 0)).status).toBe("failed");
+		prepared.write("manifest.json", { ...manifest, sandbox: "agentfs", session: "native-" + "1".repeat(32) });
+		expect((await inspectNativeAudit(f.runDir, 0)).status).toBe("completed");
+		prepared.write("completed.json", { ...terminal, boundary: undefined });
+		expect((await inspectNativeAudit(f.runDir, 0)).status).toBe("failed");
 	});
 
 	it.each(["string-code", "missing-shutdown", "success-fallback", "malformed", "symlink", "oversize"])(
@@ -387,7 +364,7 @@ describe("native-audit shared finalization", () => {
 		const f = fixture(); const root = path.join(f.runDir, "runs"); const dir = path.join(root, "native-audit-crash");
 		fs.mkdirSync(dir, { recursive: true });
 		if (kind !== "missing") fs.writeFileSync(path.join(dir, "completed.json"), kind === "malformed" ? "{" : JSON.stringify({
-			exitCode: 0, exitedAt: new Date().toISOString(), shutdown: kind === "verified" ? "verified" : "unverified", boundary: "agentfs-cli",
+			exitCode: 0, exitedAt: new Date().toISOString(), shutdown: kind === "verified" ? "verified" : "unverified",
 		}));
 		const old = new Date(Date.now() - 10 * 24 * 60 * 60_000); fs.utimesSync(dir, old, old);
 		await pruneOldArtifacts(root); expect(fs.existsSync(dir)).toBe(true);

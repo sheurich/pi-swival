@@ -1,6 +1,6 @@
 /**
- * Native audit orchestration: parameter admission, CLI and AgentFS argument
- * construction, ChatGPT auth preparation, preparation of the isolated run,
+ * Native audit orchestration: parameter admission, CLI argument construction,
+ * ChatGPT auth preparation, committed snapshot preparation,
  * live process-group ownership with diagnostic collection, and fail-closed
  * finalization that exports evidence only after verified shutdown.
  *
@@ -15,7 +15,6 @@ import * as fsSync from "node:fs";
 import * as path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import {
-	MIN_AGENTFS_VERSION,
 	NATIVE_FILE_LIMIT,
 	NATIVE_MAX_ENTRIES,
 	NATIVE_PARAM_NAMES,
@@ -30,8 +29,6 @@ import {
 	type RunMeta,
 } from "./contracts.js";
 import {
-	agentfsDarwinWriteRoots,
-	assertNativeSourceIsolation,
 	assertTrustedRuntimePath,
 	boundedExec,
 	canonicalRuntimePath,
@@ -41,14 +38,14 @@ import {
 	sourceIdentity,
 } from "./native-boundary.js";
 import { checkedPath, isPlainRecord, parseNativePreflight, readNativeTerminal, regularBytes, validTerminal } from "./native-inspect.js";
-import { canonicalFuturePath, compareSemver, parseSemver, pathIsWithin } from "./paths.js";
+import { canonicalFuturePath, pathIsWithin } from "./paths.js";
 
 export type {
 	NativeAuditLaunch, NativeAuditOptions, NativeAuditResult, NativeAuthStore, NativeOwnership, NativeRoute, NativeRuntime,
 	NativeTerminal, SnapshotIdentity, SnapshotManifest, TrustedGit,
 } from "./contracts.js";
 export {
-	agentfsDarwinWriteRoots, assertNativeSourceIsolation, boundedExec, captureNativeRuntime, createCommittedSnapshot,
+	boundedExec, captureNativeRuntime, createCommittedSnapshot,
 	gitEnvironment, parseCatFileBatch, prepareNativeAuthStore, resolveTrustedGit, sourceIdentity,
 } from "./native-boundary.js";
 export { inspectNativeAudit, nativeFindingKey, parseNativePreflight, parseNativeRoute, readNativeTerminal, regularBytes } from "./native-inspect.js";
@@ -110,13 +107,6 @@ export function buildNativeAuditArgs(snapshot: string, route: NativeChatGPTRoute
 	const request = ["/audit", ...audit.paths, ...(audit.all ? ["--all"] : []), "--workers", String(audit.workers),
 		"--patch-max-turns", String(audit.patchMaxTurns)].join(" ");
 	return [...args, "--", request];
-}
-
-/** The auth directory is an OS-runtime grant, never a Swival model-tool root. */
-export function buildNativeAgentfsArgs(cli: string, snapshot: string, authDirectory: string | undefined,
-	session: string, swivalArgs: string[]): string[] {
-	return ["run", "--no-default-allows", "--allow", snapshot, ...(authDirectory ? ["--allow", authDirectory] : []),
-		"--session", session, "--", cli, ...swivalArgs];
 }
 
 // -------------------------------------------------------- environment --
@@ -221,15 +211,15 @@ export async function prepareNativeAudit(
 	const checkCancelled = () => { if (signal?.aborted) throw cancelledBeforeLaunch(); };
 	validateNativeAuditParams(params);
 	checkCancelled();
-	if (!runtime.python || !runtime.cli || !runtime.agentfs || !runtime.nono) {
-		throw new Error("Native audit requires installed Swival CLI, Python, AgentFS and nono. No fallback.");
+	if (!runtime.python || !runtime.cli || !runtime.nono) {
+		throw new Error("Native audit requires installed Swival CLI, Python and nono. No fallback.");
 	}
 	const trustedGit = await resolveTrustedGit(cwd, runtime);
 	const identity = await sourceIdentity(cwd, trustedGit);
 	if (await fs.realpath(cwd) !== identity.sourceRoot) throw new Error("Native audit requires repository-root cwd.");
 	const protectedRoots = [identity.sourceRoot, identity.sourceGitDir, identity.sourceWorktreeGitDir];
 	const input = { ...(runtime.environment ?? process.env) };
-	// These roots select operator configuration and AgentFS runtime state. Validate
+	// These roots select operator configuration. Validate
 	// before any configuration import or native executable, on every platform.
 	for (const key of ["HOME", "XDG_CONFIG_HOME"] as const) {
 		const configured = key === "HOME" ? input.HOME : input.XDG_CONFIG_HOME ?? path.join(input.HOME!, ".config");
@@ -244,20 +234,17 @@ export async function prepareNativeAudit(
 			throw new Error("Native audit runtime configuration roots must be absolute directories outside source/Git.");
 		}
 	}
-	const session = `native-${randomBytes(16).toString("hex")}`;
 	// XDG/HOME themselves may be innocent while these descendants alias source
 	// or Git. Resolve dangling aliases too, before imports or native probes.
 	const effectivePaths = Object.freeze({
 		configFile: path.join(input.XDG_CONFIG_HOME!, "swival", "config.toml"),
 		nonoRoot: path.join(input.XDG_CONFIG_HOME!, "nono"),
-		sessionRoot: path.join(input.HOME!, ".agentfs", "run", session),
 	});
 	const resolveRuntimePaths = async () => {
 		try {
 			const resolved = {
 				configFile: await canonicalRuntimePath(effectivePaths.configFile, false),
 				nonoRoot: await canonicalRuntimePath(effectivePaths.nonoRoot),
-				sessionRoot: await canonicalRuntimePath(effectivePaths.sessionRoot),
 			};
 			for (const [key, target] of Object.entries(resolved)) {
 				for (const root of protectedRoots) {
@@ -275,7 +262,6 @@ export async function prepareNativeAudit(
 			throw new Error("Native audit runtime configuration paths changed during preparation.");
 		}
 	};
-	if (process.platform === "darwin") await assertNativeSourceIsolation(protectedRoots, agentfsDarwinWriteRoots(input.HOME!, session));
 	const pin = async (bin: string, virtualenv = false) => {
 		if (!path.isAbsolute(bin)) throw new Error("Native runtime paths must be absolute.");
 		await assertTrustedRuntimePath(bin, protectedRoots);
@@ -287,7 +273,6 @@ export async function prepareNativeAudit(
 	};
 	const python = await pin(runtime.python, true);
 	const cli = await pin(runtime.cli);
-	const agentfs = await pin(runtime.agentfs);
 	const nono = await pin(runtime.nono);
 	const cliStat = await fs.stat(cli);
 	if (cliStat.size > 64 * 1024 || (await fs.readFile(cli, "utf8")).split("\n")[0] !== `#!${python}`) {
@@ -323,33 +308,17 @@ export async function prepareNativeAudit(
 	env.CHATGPT_TOKEN_DIR = authStore.directory;
 	env.CHATGPT_AUTH_FILE = authStore.filename;
 	await assertRuntimePaths();
-	const agentfsVersion = (await boundedExec(agentfs, ["--version"], cwd, undefined, env, 5000, 16384)).toString();
-	if (!parseSemver(agentfsVersion) || compareSemver(agentfsVersion, MIN_AGENTFS_VERSION) < 0) {
-		throw new Error(`Native audit requires AgentFS ${MIN_AGENTFS_VERSION} or newer. No fallback.`);
-	}
-	await assertRuntimePaths();
 	await boundedExec(nono, ["--version"], cwd, undefined, env, 5000, 16384);
 	await assertRuntimePaths();
-	if ((await boundedExec(agentfs, ["ps"], cwd, undefined, env, 5000, 65536)).toString().includes(session)) {
-		throw new Error("Refusing a reused native AgentFS session.");
-	}
-	try {
-		await fs.lstat(runtimePaths.sessionRoot);
-		throw new Error("Refusing a pre-existing native AgentFS session.");
-	} catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
 	checkCancelled();
 	await fs.mkdir(path.dirname(runDir), { recursive: true, mode: 0o700 });
 	await fs.mkdir(runDir, { mode: 0o700 });
 	const snapshot = path.join(runDir, "snapshot");
-	// Linux AgentFS overlays cwd even when it is also explicitly allowed.
-	// Keep the host-visible snapshot outside that disposable overlay.
-	const sandboxCwd = path.join(runDir, "sandbox-cwd");
 	let args: string[];
 	const meta: RunMeta = { runId, agent: "native-audit", task: "/audit (committed source-only scope)",
 		startedAt: Date.now(), pid: undefined, artifactDir: runDir, stdoutFile: path.join(runDir, "diagnostics.json"),
 		stderrFile: path.join(runDir, "diagnostics.json"), nativeAuditRequested: true };
 	try {
-		await fs.mkdir(sandboxCwd, { mode: 0o700 });
 		const manifest = await createCommittedSnapshot(cwd, snapshot, trustedGit);
 		request.snapshot = snapshot;
 		const { scope, route: secondRoute } = await preflight();
@@ -364,14 +333,14 @@ export async function prepareNativeAudit(
 		await fs.symlink(runtimePaths.nonoRoot, path.join(config, "nono"));
 		env.XDG_CONFIG_HOME = config;
 		const bin = path.join(runDir, "runtime-bin"); await fs.mkdir(bin, { mode: 0o700 });
-		for (const [name, target] of [["git", trustedGit.executable], ["agentfs", agentfs], ["nono", nono]]) {
+		for (const [name, target] of [["git", trustedGit.executable], ["nono", nono]]) {
 			await fs.symlink(target, path.join(bin, name));
 		}
 		env.PATH = [bin, trustedGit.env.PATH].join(path.delimiter);
 		args = buildNativeAuditArgs(snapshot, route, audit);
 		await fs.mkdir(path.join(runDir, "evidence"), { mode: 0o700 });
 		await fs.writeFile(path.join(runDir, "manifest.json"), JSON.stringify({ ...manifest,
-			sandbox: "agentfs", session, authStore, route, scope, audit, command: args.at(-1) }, null, 2), { mode: 0o600 });
+			sandbox: "builtin", authStore, route, scope, audit, command: args.at(-1) }, null, 2), { mode: 0o600 });
 		await fs.writeFile(path.join(runDir, "run-meta.json"), JSON.stringify(meta), { mode: 0o600 });
 		checkCancelled();
 		await assertRuntimePaths();
@@ -384,8 +353,9 @@ export async function prepareNativeAudit(
 	// The pinned interpreter runs the CLI through the launcher so the Phase 4.5
 	// adjudication hook installs lazily without touching PYTHONPATH.
 	const launcherArgs = ["-B", NATIVE_AUDIT_SCRIPT, "--launch", cli, ...args];
-	const proc = spawn(agentfs, buildNativeAgentfsArgs(python, snapshot, authStore.directory, session, launcherArgs), {
-		cwd: sandboxCwd, env, shell: false, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+	// Keep startup outside the committed source and pass the snapshot as Swival's base directory.
+	const proc = spawn(python, launcherArgs, {
+		cwd: runDir, env, shell: false, detached: true, stdio: ["ignore", "pipe", "pipe"] });
 	meta.pid = proc.pid;
 	const diagnostics: NativeDiagnostics = { bytes: 0, closed: false, expansionFailures: 0, ambiguous: false,
 		authPersistenceFailure: false, adjudicationFailure: false, adjudicationRepairFailure: false,
@@ -431,7 +401,6 @@ export async function prepareNativeAudit(
 		clearTimeout(timer);
 		const ownership: NativeOwnership | undefined = proc.pid ? {
 			signal: (value) => process.kill(-proc.pid!, value),
-			verify: async () => !(await boundedExec(agentfs, ["ps"], runDir, undefined, env, 5000, 65536)).toString().includes(session),
 		} : undefined;
 		finalization = finalizeNativeAudit({ runDir, ownership, cancellationReason: () => stopped, redactSecrets,
 			closeLogs: async (shutdown) => {
@@ -483,9 +452,8 @@ const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
  * Terminate the owned group and prove absence through ESRCH only; EPERM never counts as shutdown.
- * After a natural leader exit, AgentFS helpers such as the Linux FUSE unmount may still be
- * reaping for tens of milliseconds; they are given a short grace window before any member
- * left behind counts as a leaked descendant. An explicit cancellation signals at once.
+ * Give descendants a short grace window to exit after a natural leader exit.
+ * An explicit cancellation signals at once.
  */
 async function shutdownGroup(ownership: NativeOwnership, naturalExit: boolean): Promise<{ shutdown: "verified" | "unverified"; wasAlive: boolean }> {
 	const absent = () => {
@@ -647,7 +615,7 @@ export interface NativeFinalizationOptions {
 
 /**
  * Terminate, verify, export, and record one native run exactly once. Evidence
- * leaves the snapshot only after verified AgentFS teardown; otherwise every
+ * leaves the snapshot only after verified process-group shutdown; otherwise every
  * run-scoped resource is retained and the terminal record says why.
  */
 export async function finalizeNativeAudit(options: NativeFinalizationOptions,
@@ -657,15 +625,12 @@ export async function finalizeNativeAudit(options: NativeFinalizationOptions,
 	if (existing && (existing.shutdown !== "unverified" || !ownership)) return existing;
 	const record: NativeTerminal = { exitedAt: new Date().toISOString(), ...(existing ?? {}), ...outcome,
 		exitCode: outcome.exitCode ?? 1, shutdown: "unverified" };
+	delete record.boundary;
 	delete record.shutdownFailure;
 	if (ownership) {
 		const stopped = await shutdownGroup(ownership, !record.stopped);
 		record.shutdown = stopped.shutdown;
 		if (stopped.wasAlive && !record.stopped) record.stopped = "Native process left running descendants.";
-		let verified = false;
-		try { verified = await ownership.verify?.() === true; } catch { /* Keep resources on lost proof. */ }
-		if (!verified) record.shutdown = "unverified";
-		if (record.shutdown === "verified") record.boundary = "agentfs-cli";
 	}
 	if (closeLogs) {
 		try { await closeLogs(record.shutdown); }
@@ -674,17 +639,17 @@ export async function finalizeNativeAudit(options: NativeFinalizationOptions,
 	const retained: string[] = [];
 	const snapshot = path.join(runDir, "snapshot");
 	if (record.shutdown === "unverified") {
-		record.shutdownFailure = "Native CLI/process/AgentFS shutdown could not be verified.";
-		for (const name of ["snapshot", "runtime-bin", "config", "sandbox-cwd"]) retained.push(path.join(runDir, name));
+		record.shutdownFailure = "Native process-group shutdown could not be verified.";
+		for (const name of ["snapshot", "runtime-bin", "config"]) retained.push(path.join(runDir, name));
 	} else {
 		try { preserveEvidence(runDir, redactSecrets); }
 		catch { record.preservationFailure = "Native evidence preservation failed or exceeded resource limits."; }
-		const removable = [path.join(runDir, "runtime-bin"), path.join(runDir, "config"), path.join(runDir, "sandbox-cwd")];
+		const removable = [path.join(runDir, "runtime-bin"), path.join(runDir, "config")];
 		if (record.preservationFailure) retained.push(snapshot);
 		else removable.unshift(snapshot);
 		for (const target of removable) {
 			try {
-				// Remove only run-scoped resources, never disk-recovered AgentFS sessions.
+				// Remove only run-scoped resources.
 				if (fsSync.existsSync(target)) checkedPath(runDir, path.dirname(target));
 				fsSync.rmSync(target, { recursive: true, force: true });
 			} catch {

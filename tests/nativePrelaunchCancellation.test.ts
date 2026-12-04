@@ -27,10 +27,11 @@ it("refuses spawn when aborted inside the last asynchronous runtime-path check",
 	const source = fixtureRepository(root);
 	const bin = path.join(root, "bin"); fs.mkdirSync(bin);
 	const python = path.join(bin, "python"); const cli = path.join(bin, "swival");
-	const agentfs = path.join(bin, "agentfs"); const nono = path.join(bin, "nono");
-	for (const executable of [python, cli, agentfs, nono]) fs.writeFileSync(executable, `#!${python}\n`, { mode: 0o700 });
+	const nono = path.join(bin, "nono");
+	for (const executable of [python, cli]) fs.writeFileSync(executable, `#!${python}\n`, { mode: 0o700 });
+	fs.writeFileSync(nono, `#!${python} -I\n`, { mode: 0o700 });
 	const home = path.join(root, "home"); fs.mkdirSync(home);
-	const runtime = { ...captureNativeRuntime(), python, cli, agentfs, nono, environment: { HOME: home },
+	const runtime = { ...captureNativeRuntime(), python, cli, nono, environment: { HOME: home },
 		searchPath: ["/usr/bin", "/bin"].join(path.delimiter) };
 	const route = { version: 2, runtime: { swival: "1.9.8", litellm: "1.111.1" }, provider: "chatgpt",
 		model: "example/concrete", endpoint: null, profile: null, reasoningEffort: null, options: {},
@@ -39,7 +40,7 @@ it("refuses spawn when aborted inside the last asynchronous runtime-path check",
 	const actualChild = await vi.importActual<typeof import("node:child_process")>("node:child_process");
 	vi.mocked(execFile).mockImplementation(((exe: string, args: string[], options: any, callback: any) => {
 		if (exe === fs.realpathSync(runtime.git!)) return actualChild.execFile(exe, args, options, callback);
-		const output = exe === python ? JSON.stringify(route) : args[0] === "--version" && exe === agentfs ? "agentfs 0.6.4" : "";
+		const output = exe === python ? JSON.stringify(route) : "";
 		queueMicrotask(() => callback(null, options.encoding === "buffer" ? Buffer.from(output) : output, ""));
 		return { stdin: { on() {}, end() {} } };
 	}) as typeof execFile);

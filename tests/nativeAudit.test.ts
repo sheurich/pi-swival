@@ -69,7 +69,7 @@ describe("native audit dispatch boundary", () => {
 			{ artifactRoot: root, nativePython: python } as any);
 	});
 	it("describes native and ordinary isolation without conflating them", () => {
-		expect(tool.description).toContain("Native mode uses synchronous upstream AgentFS CLI");
+		expect(tool.description).toContain("Native mode uses synchronous upstream Swival CLI");
 		expect(tool.description).toContain("Native async is unsupported");
 	});
 
@@ -108,14 +108,13 @@ describe("native audit dispatch boundary", () => {
 	});
 	it.each(REGISTRARS)("%s rejects an ambient proxy before artifacts, workers, or providers", async (_name, register) => {
 		const source = repository(); const home = scratch(); const bin = scratch();
-		// Satisfy executable discovery without an installed sandbox or any launch.
-		for (const name of ["agentfs", "nono"]) {
-			fs.writeFileSync(path.join(bin, name), [
-				`#!${python}`, "from pathlib import Path",
-				`Path(${JSON.stringify(path.join(root, `${name}-dispatch`))}).write_text("forbidden")`,
-				"raise SystemExit(1)", "",
-			].join("\n"), { mode: 0o755 });
-		}
+		// Satisfy executable discovery without running nono.
+		const nonoDispatch = path.join(root, "nono-dispatch");
+		fs.writeFileSync(path.join(bin, "nono"), [
+			`#!${python}`, "from pathlib import Path",
+			`Path(${JSON.stringify(nonoDispatch)}).write_text("forbidden")`,
+			"raise SystemExit(1)", "",
+		].join("\n"), { mode: 0o755 });
 		process.env.PATH = `${bin}${path.delimiter}${process.env.PATH}`;
 		fs.mkdirSync(path.join(home, ".config"), { recursive: true });
 		const previous = { HOME: process.env.HOME, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
@@ -132,6 +131,7 @@ describe("native audit dispatch boundary", () => {
 			expect(result.content[0].text).toMatch(/preflight failed.*No native worker\/provider was started/i);
 			expect(result.content[0].text).toContain("Unsupported native transport proxy requirements.");
 			expect(fs.readdirSync(root)).toEqual([]);
+			expect(fs.existsSync(nonoDispatch)).toBe(false);
 			expect(fs.existsSync(path.join(root, "generic-dispatch"))).toBe(false);
 		} finally {
 			for (const [name, value] of Object.entries(previous)) {
@@ -487,8 +487,7 @@ describe("independent committed snapshot", () => {
 		const prepared = completeNativeFixture(runDir);
 		prepared.write("manifest.json", {
 			...manifest,
-			sandbox: "agentfs",
-			session: prepared.session,
+			sandbox: "builtin",
 			scope,
 			route: preflightParsed.version ? { ...prepared.route, runtime: preflightParsed.runtime } : prepared.route,
 			audit: { all: true },
@@ -510,7 +509,7 @@ describe("independent committed snapshot", () => {
 		// Tampering mandatory_files to name the unmaterialized directory alias must still fail closed.
 		const tamperedScope = { ...scope, mandatory_files: [...scope.mandatory_files, ".claude/skills"] };
 		prepared.write("manifest.json", {
-			...manifest, sandbox: "agentfs", session: prepared.session, scope: tamperedScope,
+			...manifest, sandbox: "builtin", scope: tamperedScope,
 			route: prepared.route, audit: { all: true }, command: prepared.command,
 		});
 		prepared.write("evidence/native-state/abc12345/state.json", {
@@ -613,8 +612,7 @@ describe("independent committed snapshot", () => {
 			prepared.write("manifest.json", {
 				snapshotCommit: prepared.scope.commit,
 				files: prepared.scope.tracked_files,
-				sandbox: "agentfs",
-				session: prepared.session,
+				sandbox: "builtin",
 				scope: prepared.scope,
 				route: { ...prepared.route, runtime: mutatedRuntime },
 				audit: { all: true },

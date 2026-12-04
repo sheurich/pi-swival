@@ -24,12 +24,6 @@ describe("native CLI launch contract", () => {
 		}
 		expect(args).toEqual(expect.arrayContaining(["--sandbox", "builtin", "--network", "provider-only", "--commands", "none", "--files", "some"]));
 		expect(args).not.toContain("--add-dir"); expect(args).not.toContain("--sandbox-session");
-		const outer = (native as any).buildNativeAgentfsArgs;
-		expect(outer).toBeTypeOf("function");
-		expect(outer("/trusted/swival", "/owned/snapshot", "/owned/home/auth", "native-123", args)).toEqual([
-			"run", "--no-default-allows", "--allow", "/owned/snapshot", "--allow", "/owned/home/auth",
-			"--session", "native-123", "--", "/trusted/swival", ...args,
-		]);
 	});
 	it.each([null, NATIVE_CHATGPT_ENDPOINT] as const)("passes only the official endpoint when specified: %s", (endpoint) => {
 		const args = native.buildNativeAuditArgs("/owned/snapshot", { ...chatgptRoute, endpoint },

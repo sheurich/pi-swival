@@ -47,7 +47,7 @@ function liveRun() {
 	} as unknown as NativeAuditLaunch;
 	return { run, terminal };
 }
-const completed = { exitCode: 0, shutdown: "verified", boundary: "agentfs-cli", exitedAt: new Date().toISOString() } as NativeTerminal;
+const completed = { exitCode: 0, shutdown: "verified", exitedAt: new Date().toISOString() } as NativeTerminal;
 
 describe.each(registrars)("native preparation session shutdown via %s", (_name, register) => {
 	it("aborts and awaits deferred preparation rejection on repeated shutdown", async () => {

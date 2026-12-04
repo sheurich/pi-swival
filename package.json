@@ -30,7 +30,7 @@
     "typecheck": "cd tests && ./node_modules/.bin/tsc -p tsconfig.json",
     "smoke": "./scripts/smoke-test.sh",
     "agentfs-integration": "./scripts/agentfs-integration-test.sh",
-    "native-agentfs-integration": "./scripts/native-agentfs-integration-test.sh",
+    "native-integration": "./scripts/native-integration-test.sh",
     "ci": "npm run typecheck && npm run smoke && npm run agentfs-integration && npm test"
   },
   "dependencies": {
