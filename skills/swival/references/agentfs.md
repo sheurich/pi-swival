@@ -2,8 +2,6 @@
 
 [AgentFS](https://github.com/tursodatabase/agentfs) provides a filesystem overlay. On macOS, `--allow <base-dir>` permits writes directly to the original directory. On Linux, AgentFS 0.6.4 applies the overlay to its working directory before it applies grants.
 
-For native audit, `pi-swival` launches AgentFS directly with `--no-default-allows` and a disposable committed snapshot grant (plus a runtime-only auth-store directory inside `HOME` for ChatGPT, excluded from Swival `--add-dir` and model-tool roots). Inner Swival runs `--sandbox builtin` to avoid a second bootstrap, keeping original source and `.git` metadata outside writable scope. Artifacts are read from the snapshot only after verified process-group shutdown.
-
 AgentFS does not provide host-read confidentiality or provider-process egress confinement (`network=provider-only` confines agent subprocesses rather than the provider client).
 
 ## Ordinary delegation
@@ -14,15 +12,9 @@ Set session options in the agent definition or pass them from the tool. Move leg
 
 Use a disposable `cwd` for write exploration. A fresh session (`noSandboxAutoSession: true`) does not change the write grant. Parallel writable tasks need separate worktrees. Only agents with both `files: none` and `commands: none` may share a `cwd`.
 
-## Native source locations
-
-The [AgentFS 0.6.4 Darwin policy](https://github.com/tursodatabase/agentfs/blob/3a5ed2b88e5d5a5f9b2c7fe02d012b50fd19e3c0/cli/src/sandbox/darwin.rs#L98-L157) also permits `/private/tmp`, `/tmp`, `/var/tmp`, `/private/var/folders`, `/dev`, `/private/var/db/mds`, HOME's `Library`, `/Library/Preferences`, `/Library/Keychains`, and the active AgentFS session directory. The banner omits several of these exceptions.
-
-Native preflight refuses source worktrees, worktree Git directories, or common Git directories overlapping these paths. It resolves symlinks and compares directory identities to catch aliases such as `/tmp` and `/private/tmp`. Source must remain outside these writable exceptions. The adapter does not change the upstream policy. Linux remains unverified by the native mechanism gate.
-
 ## Installation
 
-Review the [release assets](https://github.com/tursodatabase/agentfs/releases) and verify the selected binary before installing it. AgentFS 0.6.4 is the version exercised by the native macOS bootstrap/export fixture. Linux requires its own passing native gate before a portability claim.
+Review the [release assets](https://github.com/tursodatabase/agentfs/releases) and verify the selected binary before installing it.
 
 Example checksum verification for a selected release:
 
@@ -61,7 +53,3 @@ Do not delete session data or signal recorded PIDs while a process may still use
 ## Strict-read isolation
 
 AgentFS 0.6.4 does not support strict-read isolation. pi-swival refuses `sandboxStrictRead` rather than silently ignoring it.
-
-## Native validation
-
-Run `npm run native-agentfs-integration` to exercise offline AgentFS bootstrap, original-source write refusal, process-group teardown, and bounded snapshot artifact collection against local HTTP doubles without live provider calls.

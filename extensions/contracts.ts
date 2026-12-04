@@ -537,6 +537,9 @@ export interface NativeAuditOptions {
 
 export interface NativeAuthStore { directory: string; filename: string }
 
+export const NATIVE_CHATGPT_ENDPOINT = "https://chatgpt.com/backend-api/codex";
+
+/** Retained version-2 metadata includes routes from older native runs. */
 export interface NativeRoute {
 	version: 2;
 	runtime: { swival: string; litellm: string };
@@ -552,10 +555,15 @@ export interface NativeRoute {
 	location?: string;
 }
 
+export interface NativeChatGPTRoute extends Omit<NativeRoute, "project" | "location"> {
+	provider: "chatgpt";
+	endpoint: typeof NATIVE_CHATGPT_ENDPOINT | null;
+	reportIdentity: { provider: "chatgpt"; model: string };
+}
+
 export interface NativeRuntime {
 	python?: string;
 	cli?: string;
-	agentfs?: string;
 	nono?: string;
 	git?: string;
 	searchPath?: string;
@@ -587,6 +595,7 @@ export interface NativeTerminal {
 	exitCode: number;
 	exitedAt: string;
 	shutdown: "not-started" | "verified" | "unverified";
+	/** Read compatibility with older native completion markers. Never written by the launcher. */
 	boundary?: "agentfs-cli";
 	stopped?: string;
 	shutdownFailure?: string;
@@ -599,11 +608,10 @@ export interface NativeTerminal {
 export interface NativeOwnership {
 	/** Live child process-group authority only. Never reconstruct it from disk. */
 	signal: (signal: NodeJS.Signals | 0) => unknown;
-	verify: () => Promise<boolean>;
 }
 
 export interface NativeAuditLaunch {
-	route: NativeRoute;
+	route: NativeChatGPTRoute;
 	meta: RunMeta;
 	proc: ChildProcess;
 	completion: Promise<NativeTerminal>;

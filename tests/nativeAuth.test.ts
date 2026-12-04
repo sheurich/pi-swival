@@ -50,7 +50,7 @@ describe("native runtime-only ChatGPT auth grant", () => {
 		expect(fs.existsSync(path.join(forbidden, "auth"))).toBe(false);
 	});
 
-	it.each([".agentfs/run", ".agentfs", ".AGENTFS/RUN/future", "Library", "Library/Caches/future", ".pi/sessions/future", ".cache/future"])(
+	it.each([".pi/sessions/future", ".cache/future"])(
 		"reserves future runtime namespace %s before auth creation", async (relative) => {
 			const f = fixture(); const directory = path.join(f.home, relative);
 			await expect(prepare({ HOME: f.home, CHATGPT_TOKEN_DIR: directory }, [f.source]))
@@ -63,21 +63,21 @@ describe("native runtime-only ChatGPT auth grant", () => {
 			.rejects.toThrow(/auth|scope|runtime/i);
 		expect(fs.existsSync(directory)).toBe(false);
 	});
-	it("reserves a symlink alias of future AgentFS state before auth creation", async () => {
-		const f = fixture(); fs.mkdirSync(path.join(f.home, ".agentfs"));
-		const alias = path.join(f.home, "state-alias"); fs.symlinkSync(path.join(f.home, ".agentfs"), alias);
-		await expect(prepare({ HOME: f.home, CHATGPT_TOKEN_DIR: path.join(alias, "run") }, [f.source]))
+	it("reserves a symlink alias of future cache state before auth creation", async () => {
+		const f = fixture(); fs.mkdirSync(path.join(f.home, ".cache"));
+		const alias = path.join(f.home, "state-alias"); fs.symlinkSync(path.join(f.home, ".cache"), alias);
+		await expect(prepare({ HOME: f.home, CHATGPT_TOKEN_DIR: path.join(alias, "future") }, [f.source]))
 			.rejects.toThrow(/auth|scope|runtime/i);
-		expect(fs.existsSync(path.join(alias, "run"))).toBe(false);
+		expect(fs.existsSync(path.join(alias, "future"))).toBe(false);
 	});
-	it.each([".CONFIG", ".CONFIG/LITELLM"])("refuses a case-aliased broad %s grant even before it exists", async (relative) => {
+	it.each([".CONFIG", ".CONFIG/LITELLM"])("refuses a case-aliased broad %s directory even before it exists", async (relative) => {
 		const f = fixture(); const directory = path.join(f.home, relative);
 		await expect(prepare({ HOME: f.home, CHATGPT_TOKEN_DIR: directory }, [f.source])).rejects.toThrow(/auth|broad/);
 		expect(fs.existsSync(directory)).toBe(false);
 	});
 
 	it.each(["relative", "traversal", "home", "root", "config", "source", "outside-home", "directory-link", "ancestor-link", "file-link", "file-hardlink", "directory-file", "mixed-store", "file-traversal", "file-absolute", "file-empty", "file-readonly", "file-shared", "directory-shared"])(
-		"refuses ambiguous or broad %s grants without following the target", async (kind) => {
+		"refuses ambiguous or broad %s auth paths without following the target", async (kind) => {
 			const f = fixture(); let directory = f.directory; let filename = "auth.json";
 			if (kind === "relative") directory = "relative-auth";
 			if (kind === "traversal") directory = `${f.home}/nested/../auth`;

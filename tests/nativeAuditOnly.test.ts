@@ -82,7 +82,7 @@ function liveRun() {
 		completion, cancel: vi.fn() } as unknown as NativeAuditLaunch;
 	return { run, resolve };
 }
-const completed = { exitCode: 0, shutdown: "verified", boundary: "agentfs-cli", exitedAt: new Date().toISOString() } as NativeTerminal;
+const completed = { exitCode: 0, shutdown: "verified", exitedAt: new Date().toISOString() } as NativeTerminal;
 const entries = (root: string) => (fs.existsSync(root) ? fs.readdirSync(root) : []);
 
 describe("default registrar is unchanged", () => {

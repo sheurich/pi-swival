@@ -52,6 +52,28 @@ jobs:
       - name: Vitest
         run: npm test
 
+      - name: Install pinned nono
+        run: |
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          cd "$work"
+          archive="nono-v0.80.0-x86_64-unknown-linux-gnu.tar.gz"
+          base="https://github.com/nolabs-ai/nono/releases/download/v0.80.0"
+          curl -fsSLO "${base}/${archive}"
+          sha256='6da665b61999570c10dffc7da78828fe1fb7f3cac53319e505cebecaef17037f'
+          printf '%s  %s\n' "$sha256" "$archive" | sha256sum -c -
+          tar -xzf "$archive"
+          install -D -m 0755 nono "$HOME/.local/bin/nono"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Native audit integration without AgentFS
+        run: |
+          if command -v agentfs; then
+            echo "Native audit integration requires a PATH without AgentFS." >&2
+            exit 1
+          fi
+          npm run native-integration
+
   agentfs:
     # AgentFS 0.6.4 needs unprivileged mount namespaces, which Ubuntu 24.04
     # blocks through its default AppArmor policy.
@@ -119,8 +141,10 @@ jobs:
           REQUIRE_AGENTFS: "1"
         run: npm run agentfs-integration
 
-      - name: Native AgentFS integration
-        run: npm run native-agentfs-integration
+      - name: Ordinary AgentFS evidence integration
+        env:
+          AGENTFS_EVIDENCE_INTEGRATION: "1"
+        run: npm test -- asyncEvidenceAgentfs.test.ts
 
   ci:
     needs: [test, agentfs]

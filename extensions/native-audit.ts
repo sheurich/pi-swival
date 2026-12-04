@@ -1,6 +1,6 @@
 /**
- * Native audit orchestration: parameter admission, CLI and AgentFS argument
- * construction, host credential bridging, preparation of the isolated run,
+ * Native audit orchestration: parameter admission, CLI argument construction,
+ * ChatGPT auth preparation, committed snapshot preparation,
  * live process-group ownership with diagnostic collection, and fail-closed
  * finalization that exports evidence only after verified shutdown.
  *
@@ -15,8 +15,6 @@ import * as fsSync from "node:fs";
 import * as path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import {
-	ANTHROPIC_OAUTH_SHIM_DIR,
-	MIN_AGENTFS_VERSION,
 	NATIVE_FILE_LIMIT,
 	NATIVE_MAX_ENTRIES,
 	NATIVE_PARAM_NAMES,
@@ -25,32 +23,29 @@ import {
 	type NativeAuditLaunch,
 	type NativeAuditOptions,
 	type NativeOwnership,
-	type NativeRoute,
+	type NativeChatGPTRoute,
 	type NativeRuntime,
 	type NativeTerminal,
 	type RunMeta,
 } from "./contracts.js";
 import {
-	agentfsDarwinWriteRoots,
-	assertNativeSourceIsolation,
 	assertTrustedRuntimePath,
 	boundedExec,
 	canonicalRuntimePath,
 	createCommittedSnapshot,
 	prepareNativeAuthStore,
-	resolveTrustedCredentialState,
 	resolveTrustedGit,
 	sourceIdentity,
 } from "./native-boundary.js";
 import { checkedPath, isPlainRecord, parseNativePreflight, readNativeTerminal, regularBytes, validTerminal } from "./native-inspect.js";
-import { canonicalFuturePath, compareSemver, parseSemver, pathIsWithin, readAnthropicAuthToken } from "./paths.js";
+import { canonicalFuturePath, pathIsWithin } from "./paths.js";
 
 export type {
 	NativeAuditLaunch, NativeAuditOptions, NativeAuditResult, NativeAuthStore, NativeOwnership, NativeRoute, NativeRuntime,
 	NativeTerminal, SnapshotIdentity, SnapshotManifest, TrustedGit,
 } from "./contracts.js";
 export {
-	agentfsDarwinWriteRoots, assertNativeSourceIsolation, boundedExec, captureNativeRuntime, createCommittedSnapshot,
+	boundedExec, captureNativeRuntime, createCommittedSnapshot,
 	gitEnvironment, parseCatFileBatch, prepareNativeAuthStore, resolveTrustedGit, sourceIdentity,
 } from "./native-boundary.js";
 export { inspectNativeAudit, nativeFindingKey, parseNativePreflight, parseNativeRoute, readNativeTerminal, regularBytes } from "./native-inspect.js";
@@ -58,12 +53,6 @@ export { inspectNativeAudit, nativeFindingKey, parseNativePreflight, parseNative
 const NATIVE_AUDIT_SCRIPT = path.join(SCRIPT_ROOT, "native_audit.py");
 const DIAGNOSTICS_LIMIT = 2 * 1024 * 1024;
 const ADJUDICATION_ERROR_SENTINEL = "PI_SWIVAL_ADJUDICATION_ERROR";
-const SHIM_INSTALL_FAILED_SENTINEL = "PI_SWIVAL_SHIM_INSTALL_FAILED";
-const CREDENTIAL_EXPIRED_SENTINEL = "PI_SWIVAL_CREDENTIAL_EXPIRED";
-/** Credential values the child may hold; a provider error body can echo them into released evidence. */
-const CREDENTIAL_ENV_KEYS = ["ANTHROPIC_API_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN",
-	"GOOGLE_OAUTH_ACCESS_TOKEN", "OPENROUTER_API_KEY", "CHATGPT_API_KEY"] as const;
-const credentialUnavailable = () => new Error("Native audit configuration preflight failed: Selected provider credential is unavailable; no fallback. No native worker/provider was started.");
 
 // --------------------------------------------------------- parameters --
 
@@ -103,7 +92,7 @@ export function validateNativeAuditParams(params: Record<string, unknown>): Nati
 		patchMaxTurns: integer("patchMaxTurns", 50, 100) };
 }
 
-export function buildNativeAuditArgs(snapshot: string, route: Record<string, any>, audit: NativeAuditOptions): string[] {
+export function buildNativeAuditArgs(snapshot: string, route: NativeChatGPTRoute, audit: NativeAuditOptions): string[] {
 	const args = ["--base-dir", snapshot, "--sandbox", "builtin", "--network", "provider-only",
 		"--commands", "none", "--files", "some", "--oneshot-commands",
 		"--no-instructions", "--no-skills", "--no-metaskills", "--no-mcp",
@@ -111,9 +100,8 @@ export function buildNativeAuditArgs(snapshot: string, route: Record<string, any
 		"--no-web-search", "--no-model-routing", "--no-decisions",
 		"--provider", route.provider, "--model", route.model, "--report", path.join(snapshot, "native-cli-report.json")];
 	if (route.endpoint != null) args.push("--base-url", route.endpoint);
-	if (route.provider === "geap") args.push("--gcp-project", route.project, "--location", route.location);
 	if (route.reasoningEffort != null) args.push("--reasoning-effort", route.reasoningEffort);
-	for (const [key, value] of Object.entries(route.options ?? {})) {
+	for (const [key, value] of Object.entries(route.options)) {
 		if (value != null) args.push(`--${key.replaceAll("_", "-")}`, String(value));
 	}
 	const request = ["/audit", ...audit.paths, ...(audit.all ? ["--all"] : []), "--workers", String(audit.workers),
@@ -121,68 +109,11 @@ export function buildNativeAuditArgs(snapshot: string, route: Record<string, any
 	return [...args, "--", request];
 }
 
-/** The auth directory is an OS-runtime grant, never a Swival model-tool root. */
-export function buildNativeAgentfsArgs(cli: string, snapshot: string, authDirectory: string | undefined,
-	session: string, swivalArgs: string[]): string[] {
-	return ["run", "--no-default-allows", "--allow", snapshot, ...(authDirectory ? ["--allow", authDirectory] : []),
-		"--session", session, "--", cli, ...swivalArgs];
-}
-
 // -------------------------------------------------------- environment --
 
-/** Forward only the selected upstream credential interface, never execution hooks. */
-export function nativeEnvironment(input: NodeJS.ProcessEnv, searchPath: string, provider?: string,
-	anthropicShimDir?: string): NodeJS.ProcessEnv {
-	const env: NodeJS.ProcessEnv = {};
-	const credentials = provider === "chatgpt" ? ["CHATGPT_TOKEN_DIR", "CHATGPT_AUTH_FILE", "CHATGPT_API_KEY"] :
-		provider === "openrouter" ? ["OPENROUTER_API_KEY"] :
-		provider === "anthropic" ? ["ANTHROPIC_API_KEY"] :
-		provider === "bedrock" ? ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"] :
-		provider === "geap" ? ["GOOGLE_OAUTH_ACCESS_TOKEN", "GOOGLE_OAUTH_ACCESS_TOKEN_NOT_AFTER"] : [];
-	for (const key of ["HOME", "TMPDIR", "LANG", "LC_ALL", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", ...credentials]) {
-		if (input[key] !== undefined) env[key] = input[key];
-	}
-	if ((provider === "anthropic" || provider === "bedrock" || provider === "geap") && anthropicShimDir) {
-		env.PYTHONPATH = anthropicShimDir;
-		env.PYTHONDONTWRITEBYTECODE = "1";
-		env.PI_SWIVAL_SHIM_REQUIRED = "1";
-	}
-	if (provider === "bedrock") {
-		env.AWS_CONFIG_FILE = "/dev/null";
-		env.AWS_SHARED_CREDENTIALS_FILE = "/dev/null";
-		env.AWS_EC2_METADATA_DISABLED = "true";
-	}
-	if (provider === "geap") {
-		env.GOOGLE_APPLICATION_CREDENTIALS = "/dev/null";
-		if (input.XDG_CONFIG_HOME) env.CLOUDSDK_CONFIG = path.join(input.XDG_CONFIG_HOME, "gcloud-empty");
-	}
-	return { ...env, PATH: searchPath, LITELLM_MODE: "PRODUCTION", LITELLM_LOCAL_MODEL_COST_MAP: "True", NONO_NO_UPDATE_CHECK: "1",
-		NO_COLOR: "1", TERM: "dumb", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null",
-		GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1", GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" };
-}
-
-/** Forwarded credential values, longest first so overlapping values redact completely. */
-export function nativeCredentialValues(env: NodeJS.ProcessEnv): string[] {
-	const values = new Set<string>();
-	for (const key of CREDENTIAL_ENV_KEYS) {
-		const value = env[key]?.trim();
-		if (value && value.length >= 4) values.add(value);
-	}
-	return [...values].sort((a, b) => b.length - a.length);
-}
-
-const PREFLIGHT_PRESENCE_KEYS = new Set(["USE_LITELLM_PROXY", "SWIVAL_ENCRYPT_KEY", "SWIVAL_LLM_FILTER", "SWIVAL_SECRET_SHIELD",
-	"CHATGPT_API_KEY", "OPENROUTER_API_KEY", "ANTHROPIC_API_KEY",
-	"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "PI_SWIVAL_AWS_PROFILE_MINTED", "GOOGLE_OAUTH_ACCESS_TOKEN",
-	"AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE",
-	"GOOGLE_APPLICATION_CREDENTIALS", "CLOUDSDK_CONFIG", "VERTEXAI_CREDENTIALS",
-	"CHATGPT_API_BASE", "OPENAI_CHATGPT_API_BASE", "OPENAI_API_BASE", "OPENAI_BASE_URL", "OPENROUTER_API_BASE", "LITELLM_API_BASE",
-	"ANTHROPIC_API_BASE", "ANTHROPIC_BASE_URL", "AWS_BEDROCK_RUNTIME_ENDPOINT", "AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_BEDROCK_RUNTIME",
-	"VERTEXAI_API_BASE"]);
-
-/** Preflight needs credential/requirement presence, never credential values or auth paths. */
+/** Preflight gets presence markers only for policy and transport requirements. */
 export function nativePreflightEnvironment(input: NodeJS.ProcessEnv, searchPath: string): NodeJS.ProcessEnv {
-	const env = nativeEnvironment(input, searchPath);
+	const env = nativeRuntimeEnvironment(input, searchPath);
 	for (const key of Object.keys(input)) {
 		if (["http_proxy", "https_proxy", "all_proxy"].includes(key.toLowerCase()) || PREFLIGHT_PRESENCE_KEYS.has(key)) {
 			env[key] = input[key] ? "present" : "";
@@ -191,56 +122,24 @@ export function nativePreflightEnvironment(input: NodeJS.ProcessEnv, searchPath:
 	return env;
 }
 
-// -------------------------------------------------------- credentials --
+const PREFLIGHT_PRESENCE_KEYS = new Set(["USE_LITELLM_PROXY", "SWIVAL_ENCRYPT_KEY", "SWIVAL_LLM_FILTER", "SWIVAL_SECRET_SHIELD",
+	"CHATGPT_API_BASE", "OPENAI_CHATGPT_API_BASE", "OPENAI_API_BASE", "OPENAI_BASE_URL", "LITELLM_API_BASE"]);
 
-/** Host-side credential bridge. The caller supplies a bounded trusted CLI runner.
- * No route parsing, credential persistence, retries, or account fallback here. */
-export async function bridgeNativeCredentials(
-	route: NativeRoute, awsProfile: string | undefined, input: NodeJS.ProcessEnv, timeoutMs: number,
-	execute: (tool: "aws" | "gcloud", args: string[]) => Promise<string>, now: () => number = Date.now,
-): Promise<{ bedrockExpirationMs?: number; vertexNotAfterSec?: number }> {
-	const singleValue = (value: unknown): value is string => typeof value === "string" &&
-		value.length > 0 && value.length <= 16_384 && !/[\s\x00-\x1f\x7f]/.test(value);
-	delete input.PI_SWIVAL_AWS_PROFILE_MINTED;
-	if (route.provider === "bedrock") {
-		// Configured identity outranks ambient keys. Export the default chain only
-		// when there is no explicit profile and no complete env session.
-		if (awsProfile === undefined && input.AWS_ACCESS_KEY_ID && input.AWS_SECRET_ACCESS_KEY && input.AWS_SESSION_TOKEN) return {};
-		let parsed: unknown;
-		try {
-			parsed = JSON.parse(await execute("aws", ["configure", "export-credentials", ...(awsProfile ? ["--profile", awsProfile] : []), "--format", "process"]));
-		} catch { throw credentialUnavailable(); }
-		if (!isPlainRecord(parsed) || !singleValue(parsed.AccessKeyId) || !singleValue(parsed.SecretAccessKey) ||
-			!singleValue(parsed.SessionToken) || typeof parsed.Expiration !== "string") throw credentialUnavailable();
-		const expiration = Date.parse(parsed.Expiration);
-		if (!Number.isFinite(expiration) || expiration - now() < Math.max(timeoutMs, 300_000)) throw credentialUnavailable();
-		input.AWS_ACCESS_KEY_ID = parsed.AccessKeyId;
-		input.AWS_SECRET_ACCESS_KEY = parsed.SecretAccessKey;
-		input.AWS_SESSION_TOKEN = parsed.SessionToken;
-		if (awsProfile) input.PI_SWIVAL_AWS_PROFILE_MINTED = "1";
-		return { bedrockExpirationMs: expiration };
+function nativeRuntimeEnvironment(input: NodeJS.ProcessEnv, searchPath: string): NodeJS.ProcessEnv {
+	const env: NodeJS.ProcessEnv = { PATH: searchPath, LITELLM_MODE: "PRODUCTION", LITELLM_LOCAL_MODEL_COST_MAP: "True",
+		NONO_NO_UPDATE_CHECK: "1", NO_COLOR: "1", TERM: "dumb", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null",
+		GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1", GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" };
+	for (const key of ["HOME", "TMPDIR", "LANG", "LC_ALL", "XDG_CONFIG_HOME", "XDG_CACHE_HOME"]) {
+		if (input[key] !== undefined) env[key] = input[key];
 	}
-	if (route.provider === "geap") {
-		if (!input.GOOGLE_OAUTH_ACCESS_TOKEN) {
-			try { input.GOOGLE_OAUTH_ACCESS_TOKEN = (await execute("gcloud", ["auth", "application-default", "print-access-token"])).trim(); }
-			catch { throw credentialUnavailable(); }
-		}
-		if (!singleValue(input.GOOGLE_OAUTH_ACCESS_TOKEN)) throw credentialUnavailable();
-		// gcloud may return a cached token; this is a local use limit, not a claim
-		// that the token has 55 minutes left. HTTP 401 also stops the run.
-		const notAfter = Math.min(Number(input.GOOGLE_OAUTH_ACCESS_TOKEN_NOT_AFTER ?? Infinity), Math.floor(now() / 1000) + 3300);
-		if (!Number.isFinite(notAfter) || notAfter * 1000 <= now()) throw credentialUnavailable();
-		input.GOOGLE_OAUTH_ACCESS_TOKEN_NOT_AFTER = String(notAfter);
-		return { vertexNotAfterSec: notAfter };
-	}
-	return {};
+	return env;
 }
 
-export function assertNativeCredentialLifetime(
-	deadline: { bedrockExpirationMs?: number; vertexNotAfterSec?: number }, timeoutMs: number, now = Date.now(),
-): void {
-	if ((deadline.bedrockExpirationMs !== undefined && deadline.bedrockExpirationMs - now < Math.max(timeoutMs, 300_000)) ||
-		(deadline.vertexNotAfterSec !== undefined && deadline.vertexNotAfterSec * 1000 <= now)) throw credentialUnavailable();
+/** Forward the ChatGPT key only to the worker. Auth paths are set after validation. */
+export function nativeEnvironment(input: NodeJS.ProcessEnv, searchPath: string): NodeJS.ProcessEnv {
+	const env = nativeRuntimeEnvironment(input, searchPath);
+	if (input.CHATGPT_API_KEY !== undefined) env.CHATGPT_API_KEY = input.CHATGPT_API_KEY;
+	return env;
 }
 
 function nativePreflight(executable: string, cwd: string, request: string, env: NodeJS.ProcessEnv) {
@@ -312,15 +211,15 @@ export async function prepareNativeAudit(
 	const checkCancelled = () => { if (signal?.aborted) throw cancelledBeforeLaunch(); };
 	validateNativeAuditParams(params);
 	checkCancelled();
-	if (!runtime.python || !runtime.cli || !runtime.agentfs || !runtime.nono) {
-		throw new Error("Native audit requires installed Swival CLI, Python, AgentFS and nono. No fallback.");
+	if (!runtime.python || !runtime.cli || !runtime.nono) {
+		throw new Error("Native audit requires installed Swival CLI, Python and nono. No fallback.");
 	}
 	const trustedGit = await resolveTrustedGit(cwd, runtime);
 	const identity = await sourceIdentity(cwd, trustedGit);
 	if (await fs.realpath(cwd) !== identity.sourceRoot) throw new Error("Native audit requires repository-root cwd.");
 	const protectedRoots = [identity.sourceRoot, identity.sourceGitDir, identity.sourceWorktreeGitDir];
 	const input = { ...(runtime.environment ?? process.env) };
-	// These roots select operator configuration and AgentFS runtime state. Validate
+	// These roots select operator configuration. Validate
 	// before any configuration import or native executable, on every platform.
 	for (const key of ["HOME", "XDG_CONFIG_HOME"] as const) {
 		const configured = key === "HOME" ? input.HOME : input.XDG_CONFIG_HOME ?? path.join(input.HOME!, ".config");
@@ -335,20 +234,17 @@ export async function prepareNativeAudit(
 			throw new Error("Native audit runtime configuration roots must be absolute directories outside source/Git.");
 		}
 	}
-	const session = `native-${randomBytes(16).toString("hex")}`;
 	// XDG/HOME themselves may be innocent while these descendants alias source
 	// or Git. Resolve dangling aliases too, before imports or native probes.
 	const effectivePaths = Object.freeze({
 		configFile: path.join(input.XDG_CONFIG_HOME!, "swival", "config.toml"),
 		nonoRoot: path.join(input.XDG_CONFIG_HOME!, "nono"),
-		sessionRoot: path.join(input.HOME!, ".agentfs", "run", session),
 	});
 	const resolveRuntimePaths = async () => {
 		try {
 			const resolved = {
 				configFile: await canonicalRuntimePath(effectivePaths.configFile, false),
 				nonoRoot: await canonicalRuntimePath(effectivePaths.nonoRoot),
-				sessionRoot: await canonicalRuntimePath(effectivePaths.sessionRoot),
 			};
 			for (const [key, target] of Object.entries(resolved)) {
 				for (const root of protectedRoots) {
@@ -366,7 +262,6 @@ export async function prepareNativeAudit(
 			throw new Error("Native audit runtime configuration paths changed during preparation.");
 		}
 	};
-	if (process.platform === "darwin") await assertNativeSourceIsolation(protectedRoots, agentfsDarwinWriteRoots(input.HOME!, session));
 	const pin = async (bin: string, virtualenv = false) => {
 		if (!path.isAbsolute(bin)) throw new Error("Native runtime paths must be absolute.");
 		await assertTrustedRuntimePath(bin, protectedRoots);
@@ -378,26 +273,12 @@ export async function prepareNativeAudit(
 	};
 	const python = await pin(runtime.python, true);
 	const cli = await pin(runtime.cli);
-	const agentfs = await pin(runtime.agentfs);
 	const nono = await pin(runtime.nono);
 	const cliStat = await fs.stat(cli);
 	if (cliStat.size > 64 * 1024 || (await fs.readFile(cli, "utf8")).split("\n")[0] !== `#!${python}`) {
 		throw new Error("Native CLI must use the preflighted installed Python interpreter.");
 	}
 	await assertTrustedRuntimePath(NATIVE_AUDIT_SCRIPT, protectedRoots);
-	const shimEntryPath = path.join(ANTHROPIC_OAUTH_SHIM_DIR, "sitecustomize.py");
-	const resolveTrustedShim = async () => {
-		await assertTrustedRuntimePath(ANTHROPIC_OAUTH_SHIM_DIR, protectedRoots);
-		await assertTrustedRuntimePath(shimEntryPath, protectedRoots);
-		const dir = await canonicalRuntimePath(ANTHROPIC_OAUTH_SHIM_DIR);
-		await assertTrustedRuntimePath(dir, protectedRoots);
-		const dirShim = path.join(dir, "sitecustomize.py");
-		await assertTrustedRuntimePath(dirShim, protectedRoots);
-		const file = await canonicalRuntimePath(dirShim, false);
-		await assertTrustedRuntimePath(file, protectedRoots);
-		return { dir, file };
-	};
-	const validatedShim = await resolveTrustedShim();
 	const runDir = await canonicalFuturePath(artifactDir);
 	for (const source of protectedRoots) {
 		if (await pathIsWithin(runDir, source) || await pathIsWithin(source, runDir)) {
@@ -408,137 +289,61 @@ export async function prepareNativeAudit(
 	if (!Number.isInteger(timeoutMs) || (timeoutMs as number) < 1 || (timeoutMs as number) > maxTimeoutMs) {
 		throw new Error(`Native timeoutMs must be an integer from 1 to ${maxTimeoutMs}.`);
 	}
-	if (!input.ANTHROPIC_API_KEY) {
-		try {
-			await assertTrustedRuntimePath(path.join(input.HOME!, ".pi", "agent", "auth.json"), protectedRoots);
-			const bridgedAnthropic = readAnthropicAuthToken(input.HOME!);
-			if (bridgedAnthropic) input.ANTHROPIC_API_KEY = bridgedAnthropic;
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-		}
-	}
-	let preflightEnv = nativePreflightEnvironment(input, trustedGit.env.PATH!);
+	const preflightEnv = nativePreflightEnvironment(input, trustedGit.env.PATH!);
 	const routing: Record<string, unknown> = {};
 	for (const field of NATIVE_PARAM_NAMES) {
 		if (field.endsWith("Override") && params[field] !== undefined) routing[field.slice(0, -8)] = params[field];
 	}
-	const request: Record<string, any> = { source: identity.sourceRoot, routing, audit, shimPath: validatedShim.file, deferCredentials: true };
+	const request: Record<string, any> = { source: identity.sourceRoot, routing, audit };
 	const preflight = async () => {
 		await assertRuntimePaths();
 		return nativePreflight(python, identity.sourceRoot, JSON.stringify(request), preflightEnv);
 	};
-	const { route, awsProfile } = await preflight();
-	delete request.deferCredentials;
+	const { route } = await preflight();
 	checkCancelled();
-	const resolveTrustedCliTool = async (name: string): Promise<string> => {
-		for (const dir of (trustedGit.env.PATH ?? "").split(path.delimiter).filter(Boolean)) {
-			const candidate = path.join(dir, name);
-			try {
-				await assertTrustedRuntimePath(candidate, protectedRoots);
-				const resolved = await fs.realpath(candidate);
-				await fs.access(resolved, fsSync.constants.X_OK);
-				if ((await fs.stat(resolved)).isFile()) return resolved;
-			} catch { /* continue */ }
-		}
-		throw credentialUnavailable();
-	};
-	let callbackFailure: unknown;
-	const credentialDeadline = await bridgeNativeCredentials(route, awsProfile, input, Number(timeoutMs), async (tool, argv) => {
-		// Inspect host credential state only when the host CLI actually runs. The
-		// bridge reports every callback failure as unavailable, so surface a state
-		// refusal or cancellation; only a genuine host CLI failure stays unavailable.
-		try {
-			checkCancelled();
-			const credentialState = await resolveTrustedCredentialState(tool, input.HOME!, protectedRoots)
-				.catch((error: unknown) => { callbackFailure = error; throw error; });
-			const executable = await resolveTrustedCliTool(tool);
-			checkCancelled();
-			return (await boundedExec(executable, argv, input.HOME!, undefined,
-				{ ...nativeEnvironment(input, trustedGit.env.PATH!), ...credentialState, AWS_PAGER: "", AWS_EC2_METADATA_DISABLED: "true", CLOUDSDK_CORE_DISABLE_PROMPTS: "1" },
-				10_000, 16_384, signal)).toString("utf8");
-		} catch (error) {
-			if (signal?.aborted) callbackFailure = cancelledBeforeLaunch();
-			throw error;
-		}
-	}).catch((error: unknown) => { throw callbackFailure ?? error; });
-	preflightEnv = nativePreflightEnvironment(input, trustedGit.env.PATH!);
-	let anthropicShimDir: string | undefined;
-	if (route.provider === "anthropic" || route.provider === "bedrock" || route.provider === "geap") {
-		const currentShim = await resolveTrustedShim();
-		if (currentShim.dir !== validatedShim.dir || currentShim.file !== validatedShim.file) {
-			throw new Error("Native compatibility shim path changed during preparation.");
-		}
-		anthropicShimDir = currentShim.dir;
-	}
-	const env = nativeEnvironment(input, trustedGit.env.PATH!, route.provider, anthropicShimDir);
-	const redactSecrets = nativeCredentialValues(env);
-	const authStore = route.provider === "chatgpt" ? await prepareNativeAuthStore(input, [...protectedRoots, runDir]) : undefined;
-	if (authStore) {
-		env.CHATGPT_TOKEN_DIR = authStore.directory;
-		env.CHATGPT_AUTH_FILE = authStore.filename;
-	}
-	await assertRuntimePaths();
-	const agentfsVersion = (await boundedExec(agentfs, ["--version"], cwd, undefined, env, 5000, 16384)).toString();
-	if (!parseSemver(agentfsVersion) || compareSemver(agentfsVersion, MIN_AGENTFS_VERSION) < 0) {
-		throw new Error(`Native audit requires AgentFS ${MIN_AGENTFS_VERSION} or newer. No fallback.`);
-	}
+	const env = nativeEnvironment(input, trustedGit.env.PATH!);
+	const credential = env.CHATGPT_API_KEY?.trim();
+	const redactSecrets = credential && credential.length >= 4 ? [credential] : [];
+	const authStore = await prepareNativeAuthStore(input, [...protectedRoots, runDir]);
+	env.CHATGPT_TOKEN_DIR = authStore.directory;
+	env.CHATGPT_AUTH_FILE = authStore.filename;
 	await assertRuntimePaths();
 	await boundedExec(nono, ["--version"], cwd, undefined, env, 5000, 16384);
 	await assertRuntimePaths();
-	if ((await boundedExec(agentfs, ["ps"], cwd, undefined, env, 5000, 65536)).toString().includes(session)) {
-		throw new Error("Refusing a reused native AgentFS session.");
-	}
-	try {
-		await fs.lstat(runtimePaths.sessionRoot);
-		throw new Error("Refusing a pre-existing native AgentFS session.");
-	} catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
 	checkCancelled();
 	await fs.mkdir(path.dirname(runDir), { recursive: true, mode: 0o700 });
 	await fs.mkdir(runDir, { mode: 0o700 });
 	const snapshot = path.join(runDir, "snapshot");
-	// Linux AgentFS overlays cwd even when it is also explicitly allowed.
-	// Keep the host-visible snapshot outside that disposable overlay.
-	const sandboxCwd = path.join(runDir, "sandbox-cwd");
 	let args: string[];
 	const meta: RunMeta = { runId, agent: "native-audit", task: "/audit (committed source-only scope)",
 		startedAt: Date.now(), pid: undefined, artifactDir: runDir, stdoutFile: path.join(runDir, "diagnostics.json"),
 		stderrFile: path.join(runDir, "diagnostics.json"), nativeAuditRequested: true };
 	try {
-		await fs.mkdir(sandboxCwd, { mode: 0o700 });
 		const manifest = await createCommittedSnapshot(cwd, snapshot, trustedGit);
 		request.snapshot = snapshot;
-		const { scope, route: secondRoute, awsProfile: secondAwsProfile } = await preflight();
-		if (!isDeepStrictEqual(route, secondRoute) || awsProfile !== secondAwsProfile) throw new Error("Native route changed during preparation. No fallback.");
+		const { scope, route: secondRoute } = await preflight();
+		if (!isDeepStrictEqual(route, secondRoute)) throw new Error("Native route changed during preparation. No fallback.");
 		if (!isPlainRecord(scope) || !scope.mandatory_files?.length) throw new Error("No auditable committed files in scope.");
 		checkCancelled();
 		const config = path.join(runDir, "config");
 		await fs.mkdir(path.join(config, "swival"), { recursive: true, mode: 0o700 });
 		await fs.writeFile(path.join(config, "swival", "config.toml"), "# Inert native configuration.\n", { mode: 0o600 });
-		if (route.provider === "geap") {
-			const gcloudEmpty = path.join(config, "gcloud-empty");
-			await fs.mkdir(gcloudEmpty, { mode: 0o700 });
-			env.CLOUDSDK_CONFIG = gcloudEmpty;
-			const adcDisabled = path.join(gcloudEmpty, "adc-disabled.json");
-			await fs.writeFile(adcDisabled, "{}\n", { mode: 0o600 });
-			env.GOOGLE_APPLICATION_CREDENTIALS = adcDisabled;
-		}
 		// Upstream checks the operator's installed nono profile. Do not copy it,
 		// replace its policy, or claim authenticity from an availability check.
 		await fs.symlink(runtimePaths.nonoRoot, path.join(config, "nono"));
 		env.XDG_CONFIG_HOME = config;
 		const bin = path.join(runDir, "runtime-bin"); await fs.mkdir(bin, { mode: 0o700 });
-		for (const [name, target] of [["git", trustedGit.executable], ["agentfs", agentfs], ["nono", nono]]) {
+		for (const [name, target] of [["git", trustedGit.executable], ["nono", nono]]) {
 			await fs.symlink(target, path.join(bin, name));
 		}
 		env.PATH = [bin, trustedGit.env.PATH].join(path.delimiter);
 		args = buildNativeAuditArgs(snapshot, route, audit);
 		await fs.mkdir(path.join(runDir, "evidence"), { mode: 0o700 });
 		await fs.writeFile(path.join(runDir, "manifest.json"), JSON.stringify({ ...manifest,
-			sandbox: "agentfs", session, authStore, route, scope, audit, command: args.at(-1) }, null, 2), { mode: 0o600 });
+			sandbox: "builtin", authStore, route, scope, audit, command: args.at(-1) }, null, 2), { mode: 0o600 });
 		await fs.writeFile(path.join(runDir, "run-meta.json"), JSON.stringify(meta), { mode: 0o600 });
 		checkCancelled();
 		await assertRuntimePaths();
-		assertNativeCredentialLifetime(credentialDeadline, Number(timeoutMs));
 		// No asynchronous work may separate this final check from spawn.
 		checkCancelled();
 	} catch (error) {
@@ -548,8 +353,9 @@ export async function prepareNativeAudit(
 	// The pinned interpreter runs the CLI through the launcher so the Phase 4.5
 	// adjudication hook installs lazily without touching PYTHONPATH.
 	const launcherArgs = ["-B", NATIVE_AUDIT_SCRIPT, "--launch", cli, ...args];
-	const proc = spawn(agentfs, buildNativeAgentfsArgs(python, snapshot, authStore?.directory, session, launcherArgs), {
-		cwd: sandboxCwd, env, shell: false, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+	// Keep startup outside the committed source and pass the snapshot as Swival's base directory.
+	const proc = spawn(python, launcherArgs, {
+		cwd: runDir, env, shell: false, detached: true, stdio: ["ignore", "pipe", "pipe"] });
 	meta.pid = proc.pid;
 	const diagnostics: NativeDiagnostics = { bytes: 0, closed: false, expansionFailures: 0, ambiguous: false,
 		authPersistenceFailure: false, adjudicationFailure: false, adjudicationRepairFailure: false,
@@ -568,8 +374,6 @@ export async function prepareNativeAudit(
 		if (text === "Sign in with ChatGPT using device code:") {
 			cancel("Native ChatGPT login is required. Authenticate with upstream Swival outside Pi, then rerun the audit.");
 		}
-		if (text === CREDENTIAL_EXPIRED_SENTINEL) cancel("CREDENTIAL_EXPIRED: short-lived provider credential expired during native audit; no fallback.");
-		if (line.includes(SHIM_INSTALL_FAILED_SENTINEL)) cancel("Native compatibility shim installation failed; refusing unverified route execution.");
 		if (line.includes("Failed to write ChatGPT auth file")) {
 			diagnostics.authPersistenceFailure = true;
 			cancel("Native ChatGPT auth-state persistence failed; completion is refused.");
@@ -597,7 +401,6 @@ export async function prepareNativeAudit(
 		clearTimeout(timer);
 		const ownership: NativeOwnership | undefined = proc.pid ? {
 			signal: (value) => process.kill(-proc.pid!, value),
-			verify: async () => !(await boundedExec(agentfs, ["ps"], runDir, undefined, env, 5000, 65536)).toString().includes(session),
 		} : undefined;
 		finalization = finalizeNativeAudit({ runDir, ownership, cancellationReason: () => stopped, redactSecrets,
 			closeLogs: async (shutdown) => {
@@ -649,9 +452,8 @@ const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
  * Terminate the owned group and prove absence through ESRCH only; EPERM never counts as shutdown.
- * After a natural leader exit, AgentFS helpers such as the Linux FUSE unmount may still be
- * reaping for tens of milliseconds; they are given a short grace window before any member
- * left behind counts as a leaked descendant. An explicit cancellation signals at once.
+ * Give descendants a short grace window to exit after a natural leader exit.
+ * An explicit cancellation signals at once.
  */
 async function shutdownGroup(ownership: NativeOwnership, naturalExit: boolean): Promise<{ shutdown: "verified" | "unverified"; wasAlive: boolean }> {
 	const absent = () => {
@@ -813,7 +615,7 @@ export interface NativeFinalizationOptions {
 
 /**
  * Terminate, verify, export, and record one native run exactly once. Evidence
- * leaves the snapshot only after verified AgentFS teardown; otherwise every
+ * leaves the snapshot only after verified process-group shutdown; otherwise every
  * run-scoped resource is retained and the terminal record says why.
  */
 export async function finalizeNativeAudit(options: NativeFinalizationOptions,
@@ -823,15 +625,12 @@ export async function finalizeNativeAudit(options: NativeFinalizationOptions,
 	if (existing && (existing.shutdown !== "unverified" || !ownership)) return existing;
 	const record: NativeTerminal = { exitedAt: new Date().toISOString(), ...(existing ?? {}), ...outcome,
 		exitCode: outcome.exitCode ?? 1, shutdown: "unverified" };
+	delete record.boundary;
 	delete record.shutdownFailure;
 	if (ownership) {
 		const stopped = await shutdownGroup(ownership, !record.stopped);
 		record.shutdown = stopped.shutdown;
 		if (stopped.wasAlive && !record.stopped) record.stopped = "Native process left running descendants.";
-		let verified = false;
-		try { verified = await ownership.verify?.() === true; } catch { /* Keep resources on lost proof. */ }
-		if (!verified) record.shutdown = "unverified";
-		if (record.shutdown === "verified") record.boundary = "agentfs-cli";
 	}
 	if (closeLogs) {
 		try { await closeLogs(record.shutdown); }
@@ -840,17 +639,17 @@ export async function finalizeNativeAudit(options: NativeFinalizationOptions,
 	const retained: string[] = [];
 	const snapshot = path.join(runDir, "snapshot");
 	if (record.shutdown === "unverified") {
-		record.shutdownFailure = "Native CLI/process/AgentFS shutdown could not be verified.";
-		for (const name of ["snapshot", "runtime-bin", "config", "sandbox-cwd"]) retained.push(path.join(runDir, name));
+		record.shutdownFailure = "Native process-group shutdown could not be verified.";
+		for (const name of ["snapshot", "runtime-bin", "config"]) retained.push(path.join(runDir, name));
 	} else {
 		try { preserveEvidence(runDir, redactSecrets); }
 		catch { record.preservationFailure = "Native evidence preservation failed or exceeded resource limits."; }
-		const removable = [path.join(runDir, "runtime-bin"), path.join(runDir, "config"), path.join(runDir, "sandbox-cwd")];
+		const removable = [path.join(runDir, "runtime-bin"), path.join(runDir, "config")];
 		if (record.preservationFailure) retained.push(snapshot);
 		else removable.unshift(snapshot);
 		for (const target of removable) {
 			try {
-				// Remove only run-scoped resources, never disk-recovered AgentFS sessions.
+				// Remove only run-scoped resources.
 				if (fsSync.existsSync(target)) checkedPath(runDir, path.dirname(target));
 				fsSync.rmSync(target, { recursive: true, force: true });
 			} catch {

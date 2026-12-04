@@ -28,7 +28,7 @@ Install Swival 1.9.8 or later. The tests use Swival 1.9.8, LiteLLM 1.111.1, and 
 uv tool install swival
 ```
 
-For `sandbox: agentfs` or native audits, install AgentFS separately. Pi-swival launches AgentFS itself and requires Swival 1.9.8 for its private hooks. See [AgentFS setup and limits](skills/swival/references/agentfs.md).
+For ordinary delegation with `sandbox: agentfs`, install AgentFS separately. Pi-swival launches AgentFS itself and requires exactly Swival 1.9.8 for its private interfaces. See [AgentFS setup and limits](skills/swival/references/agentfs.md).
 
 Configure model routing in `~/.config/swival/config.toml`. Swival reaches Bedrock, Vertex AI, Anthropic, OpenRouter, ChatGPT, and local OpenAI-compatible servers directly without an external proxy. See [skills/swival/references/setup.md](skills/swival/references/setup.md) for provider setup.
 
@@ -41,7 +41,7 @@ Configure model routing in `~/.config/swival/config.toml`. Swival reaches Bedroc
 - **Sequential chain:** `{ "chain": [{ "agent": "swival", "task": "..." }, { "agent": "self-review-worker", "task": "Given: {previous}\n..." }] }`.
 - **Async background runs:** pass `"async": true` on a single task, then query or stop with `"action": "status" | "resume" | "interrupt"` and `"id"`.
 - **Agent catalogue:** `{ "action": "list", "agentScope": "both" }` inspects discovered agents without spawning Swival.
-- **Native source-only audit:** `{ "audit": { "all": true } }` runs Swival `/audit` inside AgentFS on an isolated snapshot of `HEAD` (see [skills/auditing-with-swival/SKILL.md](skills/auditing-with-swival/SKILL.md)).
+- **Native source-only audit:** `{ "audit": { "all": true } }` runs Swival `/audit` with ChatGPT on a fresh snapshot of `HEAD` without AgentFS (see [skills/auditing-with-swival/SKILL.md](skills/auditing-with-swival/SKILL.md)).
 
 See [skills/swival/SKILL.md](skills/swival/SKILL.md) for override parameters, custom agent frontmatter, and worktree patterns, or [examples/demo.md](examples/demo.md) for an end-to-end walkthrough.
 
@@ -100,7 +100,7 @@ The adapter is strictly observation-only: it exposes bounded run status without 
 | Skill | Purpose |
 |-------|---------|
 | `swival` | Dispatch patterns, override parameters, custom agent authoring, sandboxes, and provider setup. |
-| `auditing-with-swival` | Committed-snapshot native `/audit` workflow, route admission, AgentFS boundary, and artifact checks. |
+| `auditing-with-swival` | Committed-snapshot native `/audit` workflow, route admission, model-tool restrictions, and artifact checks. |
 | `swival-worker-briefs` | Structured task briefs and parent verification checklist for `self-review-worker`. |
 
 ### Prompts
@@ -151,8 +151,8 @@ pi-swival/
 │   ├── async-observation.ts    # zero-Pi-dependency async observation coordinator
 │   ├── render.ts               # TUI renderers, output writer, agent catalogue v1
 │   ├── paths.ts                # canonical path, bounded-read, and semver primitives
-│   ├── native-audit.ts         # native audit preparation, AgentFS launch, finalization
-│   ├── native-boundary.ts      # Git snapshot importer and AgentFS write-root isolation
+│   ├── native-audit.ts         # native audit preparation, launch, and finalization
+│   ├── native-boundary.ts      # trusted runtime checks and committed Git snapshot import
 │   └── native-inspect.ts       # native state, coverage, and artifact verification
 ├── integrations/
 │   └── pi-subagents.ts         # read-only Fleet & background-work adapter
@@ -170,7 +170,7 @@ Bootstrap offline test dependencies once outside `npm` (requires Node 22.19+ or 
 ```bash
 ./tests/setup.sh
 npm run ci
-npm run native-agentfs-integration
+npm run native-integration
 ```
 
 Key operational boundaries:

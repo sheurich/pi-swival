@@ -356,7 +356,7 @@ def install_required_shim(*, require_hooks: bool = False) -> dict[str, bool]:
 
 
 def _install_anthropic_shim():
-    """Interpreter-startup entry: mandatory in native and OAuth-bridged Swival children.
+    """Interpreter-startup entry: mandatory in OAuth-bridged Swival children.
 
     Tool/reviewer children inherit PYTHONPATH but may use a different Python;
     an interpreter without Swival installs nothing and stays silent.

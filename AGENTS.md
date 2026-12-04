@@ -30,7 +30,7 @@ Pi extension wrapping the `swival` CLI for delegated subagents, reviewer loops, 
 - **AgentFS, `nono`, and shared-`cwd` boundaries:**
   On macOS, AgentFS leaves base-directory writes write-through at the OS layer unless tools and shell commands are restricted, and it does not isolate host-file reads. `network: provider-only` restricts agent subprocesses rather than the provider client.
   On a shared `cwd`, treat an ordinary agent as non-mutating only when both `files: none` and `commands: none` hold; a fresh AgentFS session does not make shared-`cwd` parallel writes safe.
-  Native audits intentionally wrap inner Swival `--sandbox builtin --files some --commands none --network provider-only` inside an outer `agentfs` process boundary and keep credential grants out of model-tool roots.
+  Native audits run Swival directly with `--sandbox builtin --files some --commands none --network provider-only` and keep credential paths out of model-tool roots. Native audits do not add an OS sandbox around the Swival process.
 - **SecretShield host verification:**
   When Swival `encrypt_secrets` is enabled, SecretShield replaces token-shaped source spans before model inspection.
   Treat reviewer claims based on token appearance as unverified until host-side inspection checks the cited `file:line` in unencrypted source without copying secret values into prompts or reports.
@@ -63,12 +63,12 @@ Pi extension wrapping the `swival` CLI for delegated subagents, reviewer loops, 
 
 ## Validation
 
-Bootstrap offline dependencies once outside `npm` (requires Node.js, `uv`, Python 3.13, and a Pi host package; set `PI_CODING_AGENT_PACKAGE` when Pi is not installed globally), then run the full CI gate and native AgentFS suite:
+Bootstrap offline dependencies once outside `npm` (requires Node.js, `uv`, Python 3.13, and a Pi host package; set `PI_CODING_AGENT_PACKAGE` when Pi is not installed globally), then run the full CI gate and native audit suite:
 
 ```sh
 ./tests/setup.sh
 npm run ci
-npm run native-agentfs-integration
+npm run native-integration
 ```
 
 `npm run ci` runs `npm run typecheck`, `npm run smoke`, `npm run agentfs-integration` (set `REQUIRE_AGENTFS=1` to fail rather than skip if `agentfs` is missing), and `npm test`.
