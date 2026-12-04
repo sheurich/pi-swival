@@ -41,7 +41,6 @@ export function externalAgentfsLaunch(plan: LaunchPlan, swivalVersion: string | 
 	if (!swivalVersion || parseSemver(swivalVersion)?.join(".") !== supported) {
 		externalAgentfsError(`The external launcher is verified with Swival ${supported}.`);
 	}
-	if (plan.sandbox.unresolved) externalAgentfsError("Cannot verify the effective Swival sandbox configuration.");
 	if (plan.sandbox.network === "none") {
 		externalAgentfsError("Swival requires its nono sandbox for network none.");
 	}

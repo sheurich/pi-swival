@@ -99,13 +99,17 @@ describe("immutable standalone setup", () => {
 		expect(setup).toContain('[[ -L .venv ]]');
 	});
 
-	it("keeps the reviewed root lock consistent with the manifest and locks only the runtime dependency", () => {
+	it("keeps the reviewed root lock consistent with the manifest and locks only the runtime dependencies", () => {
 		const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 		const lock = JSON.parse(readFileSync(new URL("../package-lock.json", import.meta.url), "utf8"));
 		expect(lock.lockfileVersion).toBe(3);
 		expect(lock.packages[""].dependencies).toEqual(manifest.dependencies);
 		expect(lock.packages[""].peerDependencies).toEqual(manifest.peerDependencies);
-		expect(Object.keys(lock.packages)).toEqual(["", "node_modules/yaml"]);
+		expect(Object.keys(lock.packages)).toEqual(["", "node_modules/smol-toml", "node_modules/yaml"]);
+		expect(lock.packages["node_modules/smol-toml"]).toMatchObject({
+			version: "1.9.1", resolved: "https://registry.npmjs.org/smol-toml/-/smol-toml-1.9.1.tgz",
+			integrity: "sha512-j7WyPdf0CJoutMzMoPLF/bVXHtKZIT9Rb4eGeEbWw8X2t5oirjPgpL+OpaENZrILYaXqYwnVH+qgUwVbl+pUJQ==",
+		});
 		expect(lock.packages["node_modules/yaml"]).toMatchObject({
 			version: "2.9.0", resolved: "https://registry.npmjs.org/yaml/-/yaml-2.9.0.tgz",
 			integrity: "sha512-2AvhNX3mb8zd6Zy7INTtSpl1F15HW6Wnqj0srWlkKLcpYl/gMIMJiyuGq2KeI2YFxUPjdlB+3Lc10seMLtL4cA==",

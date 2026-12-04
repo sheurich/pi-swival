@@ -13,17 +13,20 @@ import { type TSchema, type TUnsafe, Type } from "typebox";
 import type { SwivalAgentConfig } from "./agents.js";
 import {
 	PROTECTED_HOME_SUBDIRS,
+	admitSwivalSandbox,
 	assertSwivalReviewCompatibility,
 	canonicalPathOrResolved,
 	expandTildePath,
 	foldPathCase,
-	readConfiguredAllowedDirsRo,
+	configuredReadGrants,
+	readSwivalConfigMetadata,
+	type SwivalConfigMetadata,
 	resolveEffectiveProviderTimeout,
 	resolveLinkedWorktreeCommonGitDir,
 	resolveSwivalChildEnv,
 	resolveSwivalReviewEnv,
-	resolveSwivalSandboxConfig,
 	routeFromArgs,
+	swivalCredentialAdvisory,
 } from "./child-env.js";
 import {
 	MAX_CONCURRENCY,
@@ -218,6 +221,7 @@ export function buildSwivalArgs(
 	reportPath: string,
 	cwd: string | undefined,
 	overrides: SwivalOverrides = {},
+	config?: SwivalConfigMetadata,
 ): string[] {
 	if (agent.extraArgs?.includes("--")) {
 		throw new SwivalArgumentError(`Agent "${agent.name}" extraArgs must not include the option terminator "--".`);
@@ -225,9 +229,10 @@ export function buildSwivalArgs(
 	for (const token of agent.extraArgs ?? []) {
 		const equals = token.indexOf("=");
 		const flag = equals === -1 ? token : token.slice(0, equals);
-		if (flag !== "--base-dir" && flag.length > 2 && "--base-dir".startsWith(flag)) {
-			throw new SwivalArgumentError(`Agent "${agent.name}" extraArgs must spell --base-dir in full.`);
-		}
+		if (flag === "--add-dir") continue;
+		const full = ["--base-dir", "--sandbox", "--network", "--files", "--add-dir", "--add-dir-ro"]
+			.find((option) => flag !== option && flag.startsWith("--") && option.startsWith(flag));
+		if (full) throw new SwivalArgumentError(`Agent "${agent.name}" extraArgs must spell ${full} in full.`);
 	}
 	const args: string[] = [];
 	const pushValue = (flag: string, value: string | number | undefined) => {
@@ -360,21 +365,25 @@ export function buildSwivalArgs(
 	for (const d of emittedAddDirRo) args.push("--add-dir-ro", d);
 	const effectiveFilesMode = lastCliOptionValue(agent.extraArgs ?? [], "--files") ?? agent.files;
 	if (agent.source !== "project" && effectiveFilesMode !== "none") {
-		const baseDirCandidate = configuredBaseDir ? (cwd ? path.resolve(cwd, configuredBaseDir) : configuredBaseDir) : undefined;
-		const linkedCommonGitDir = resolveLinkedWorktreeCommonGitDir(baseDirCandidate);
+		const baseDirCandidate = configuredBaseDir && (cwd ? path.resolve(cwd, configuredBaseDir) : configuredBaseDir);
+		const linkedCommonGitDir = baseDirCandidate && canonicalPathOrResolved(baseDirCandidate) === effectiveBaseDir
+			? resolveLinkedWorktreeCommonGitDir(baseDirCandidate) : undefined;
 		if (linkedCommonGitDir) {
 			const extraAddDirs = allCliOptionValues(agent.extraArgs ?? [], "--add-dir");
 			const extraAddDirsRo = allCliOptionValues(agent.extraArgs ?? [], "--add-dir-ro");
 			const hasCliAddDirRo = effectiveAddDirRo.length > 0 || extraAddDirsRo.length > 0;
-			// Project configuration is forbidden above; inherit only the operator's
-			// global read-only grants when the CLI did not set its own.
-			const inheritedConfigRo = hasCliAddDirRo ? [] : readConfiguredAllowedDirsRo(undefined);
-			const existingCanonical = [...emittedAddDir, ...extraAddDirs, ...emittedAddDirRo, ...extraAddDirsRo, ...inheritedConfigRo]
-				.map((d) => canonicalPathOrResolved(d, cwd));
-			const alreadyCovered = existingCanonical.some((d) => d === linkedCommonGitDir || linkedCommonGitDir.startsWith(d + path.sep));
-			if (!alreadyCovered) {
-				for (const d of inheritedConfigRo) args.push("--add-dir-ro", d);
-				args.push("--add-dir-ro", linkedCommonGitDir);
+			const metadata = config ?? readSwivalConfigMetadata(process.env, os.homedir(), cwd ?? process.cwd());
+			const grantsCoverGit = (entries: string[]) => entries.some((entry) => {
+				const dir = canonicalPathOrResolved(entry, cwd, metadata.home);
+				return dir === linkedCommonGitDir || linkedCommonGitDir.startsWith(dir + path.sep);
+			});
+			const inheritedFiles = effectiveFilesMode === undefined && metadata.root?.files === "none";
+			if (!inheritedFiles && !grantsCoverGit([...emittedAddDir, ...extraAddDirs, ...emittedAddDirRo, ...extraAddDirsRo])) {
+				// Swival replaces configured read-only grants when any CLI grant is present.
+				const inherited = hasCliAddDirRo ? [] : configuredReadGrants(metadata);
+				if (!grantsCoverGit(inherited)) {
+					for (const d of [...inherited, linkedCommonGitDir]) args.push("--add-dir-ro", d);
+				}
 			}
 		}
 	}
@@ -417,8 +426,8 @@ export function buildSwivalArgs(
 /**
  * Build the complete launch plan for one Swival run: argv (with the task
  * appended after `--` whenever a sandbox re-exec is possible), transport,
- * bridged child environment, and the resolved route/sandbox state spawners
- * and observers need, derived from the emitted arguments and configuration.
+ * bridged child environment, and the explicit route and sandbox options that
+ * the spawners need. User config is checked only for admission.
  */
 export function planSwivalLaunch(
 	agent: SwivalAgentConfig,
@@ -430,13 +439,15 @@ export function planSwivalLaunch(
 ): LaunchPlan {
 	const baseEnv = options.baseEnv ?? process.env;
 	const homeDir = options.homeDir ?? os.homedir();
-	const args = buildSwivalArgs(agent, reportPath, runCwd, overrides);
-	const sandbox = resolveSwivalSandboxConfig(args, baseEnv, homeDir, runCwd);
+	const config = readSwivalConfigMetadata(baseEnv, homeDir, runCwd);
+	const args = buildSwivalArgs(agent, reportPath, runCwd, overrides, config);
+	const sandbox = admitSwivalSandbox(args, config);
 	const reexecPossible = isReexecSandboxRequested(args);
 	const route = routeFromArgs(args, runCwd);
 	const payload = plainTextTask(task);
 	const argv = reexecPossible ? [...args, "--", payload] : [...args, "--"];
-	const bridgedEnv = resolveSwivalChildEnv(args, baseEnv, homeDir, runCwd);
+	const bridgedEnv = resolveSwivalChildEnv(args, baseEnv, homeDir, runCwd, config);
+	const credentialAdvisory = swivalCredentialAdvisory(args, config);
 	const env = resolveSwivalReviewEnv(args, (overrides.selfReview ?? agent.selfReview) === false, bridgedEnv ?? baseEnv) ?? bridgedEnv;
 	const configuredMaxTurns = overrides.maxTurns ?? agent.maxTurns;
 	return {
@@ -447,10 +458,11 @@ export function planSwivalLaunch(
 		taskTransport: reexecPossible ? "argv" : "stdin",
 		...(reexecPossible ? {} : { stdinPayload: payload }),
 		...(env ? { env } : {}),
+		...(credentialAdvisory ? { credentialAdvisory } : {}),
 		route: { provider: route.provider, profile: route.profile, model: lastCliOptionValue(args, "--model"),
 			baseUrl: route.baseUrl, externalReviewer: route.externalReviewer },
 		sandbox: { ...sandbox, agentFsRequested: sandbox.mode === "agentfs", nonoRequested: sandbox.mode === "nono", reexecPossible },
-		effectiveProviderTimeout: resolveEffectiveProviderTimeout({ agent, overrides, args, runCwd, homeDir, env: baseEnv }),
+		effectiveProviderTimeout: resolveEffectiveProviderTimeout({ agent, overrides, args }),
 		...(configuredMaxTurns !== undefined ? { effectiveMaxTurns: configuredMaxTurns } : {}),
 		...(overrides.timeoutMs !== undefined ? { timeoutMs: overrides.timeoutMs } : {}),
 	};
