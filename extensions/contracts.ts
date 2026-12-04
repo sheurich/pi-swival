@@ -538,6 +538,9 @@ export interface NativeAuditOptions {
 
 export interface NativeAuthStore { directory: string; filename: string }
 
+export const NATIVE_CHATGPT_ENDPOINT = "https://chatgpt.com/backend-api/codex";
+
+/** Retained version-2 metadata includes routes from older native runs. */
 export interface NativeRoute {
 	version: 2;
 	runtime: { swival: string; litellm: string };
@@ -551,6 +554,12 @@ export interface NativeRoute {
 	reportIdentity: { provider: string; model: string };
 	project?: string;
 	location?: string;
+}
+
+export interface NativeChatGPTRoute extends Omit<NativeRoute, "project" | "location"> {
+	provider: "chatgpt";
+	endpoint: typeof NATIVE_CHATGPT_ENDPOINT | null;
+	reportIdentity: { provider: "chatgpt"; model: string };
 }
 
 export interface NativeRuntime {
@@ -603,7 +612,7 @@ export interface NativeOwnership {
 }
 
 export interface NativeAuditLaunch {
-	route: NativeRoute;
+	route: NativeChatGPTRoute;
 	meta: RunMeta;
 	proc: ChildProcess;
 	completion: Promise<NativeTerminal>;

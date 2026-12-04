@@ -1,7 +1,6 @@
 /**
  * Native audit trust boundary: runtime capture, trusted-path and Git
- * validation, credential-state inspection,
- * and import of the committed tree into an independent snapshot repository.
+ * validation, ChatGPT auth store validation, and committed snapshot import.
  */
 
 import { execFile } from "node:child_process";
@@ -157,71 +156,6 @@ export async function prepareNativeAuthStore(input: NodeJS.ProcessEnv, forbidden
 		}
 	} finally { await entries.close().catch(() => {}); }
 	return { directory, filename };
-}
-
-/**
- * Host credential CLIs load HOME-derived configuration
- * that can select credential_process or external-account executables, and
- * read or write caches anywhere beneath their state root. Refuse a state root
- * that aliases, contains, or holds any symlink or directory aliasing source or
- * Git, then return the validated bindings for the host call only.
- */
-export async function resolveTrustedCredentialState(tool: "aws" | "gcloud", home: string, protectedRoots: string[]): Promise<NodeJS.ProcessEnv> {
-	const stateRoot = tool === "aws" ? path.join(home, ".aws") : path.join(home, ".config", "gcloud");
-	const bindings: NodeJS.ProcessEnv = tool === "aws"
-		? { AWS_CONFIG_FILE: path.join(stateRoot, "config"), AWS_SHARED_CREDENTIALS_FILE: path.join(stateRoot, "credentials") }
-		: { CLOUDSDK_CONFIG: stateRoot, CLOUDSDK_CORE_DISABLE_FILE_LOGGING: "1" };
-	const refusal = () => new Error("Native audit refuses repository-owned runtime paths.");
-	/** Check every symlink hop and the resolved target; return the target when it exists. */
-	const assertTrustedState = async (location: string): Promise<string | undefined> => {
-		try {
-			await assertTrustedRuntimePath(location, protectedRoots);
-			const target = await fs.realpath(location);
-			for (const root of protectedRoots) if (await pathIsWithin(root, target)) throw refusal();
-			return target;
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-			return undefined;
-		}
-	};
-	const realStateRoot = await assertTrustedState(stateRoot);
-	if (!realStateRoot) return bindings;
-	if (!(await fs.stat(realStateRoot)).isDirectory()) throw refusal();
-	const identities = await Promise.all(protectedRoots.map((root) => fs.stat(root)));
-	const aliasesProtectedRoot = (stat: fsSync.Stats) => identities.some((root) => stat.dev === root.dev && stat.ino === root.ino);
-	/** Only a regular file with one link is inert: a hard link shares its inode with a
-	 * file the CLI may read or write anywhere, and a FIFO or socket blocks or redirects it. */
-	const assertUnlinkedFile = async (location: string): Promise<void> => {
-		const stat = await fs.lstat(location);
-		if (!stat.isFile() || stat.nlink !== 1 || aliasesProtectedRoot(stat)) throw refusal();
-	};
-	let budget = 65_536;
-	// Every subtree is inspected uniformly, including gcloud `logs`: file logging
-	// is disabled, but gcloud still prunes dated log directories beneath it and a
-	// `configurations -> logs` alias makes it configuration input. Directory
-	// symlinks are followed so their descendants are inspected too; visited
-	// identities keep symlink cycles from looping or exhausting the budget.
-	const visited = new Set<string>();
-	const walk = async (directory: string): Promise<void> => {
-		const dirStat = await fs.stat(directory);
-		if (aliasesProtectedRoot(dirStat)) throw refusal();
-		const identity = `${dirStat.dev}:${dirStat.ino}`;
-		if (visited.has(identity)) return;
-		visited.add(identity);
-		for (const entry of await fs.readdir(directory, { withFileTypes: true })) {
-			if (--budget < 0) throw new Error("Native audit credential state exceeds the verifiable entry limit.");
-			const location = path.join(directory, entry.name);
-			if (entry.isSymbolicLink()) {
-				const target = await assertTrustedState(location);
-				if (!target) continue;
-				if ((await fs.stat(target)).isDirectory()) await walk(target);
-				else await assertUnlinkedFile(target);
-			} else if (entry.isDirectory()) await walk(location);
-			else await assertUnlinkedFile(location);
-		}
-	};
-	await walk(realStateRoot);
-	return bindings;
 }
 
 // --------------------------------------------------------- Git plumbing --
