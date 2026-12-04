@@ -111,7 +111,7 @@ if ${JSON.stringify(mode)} in ('timeout','wait'):
  while True: time.sleep(.05)
 `, { mode: 0o700 });
 	const agentfs = path.join(bin, "agentfs");
-	fs.writeFileSync(agentfs, `#!${selectedPython}
+	fs.writeFileSync(agentfs, `#!${selectedPython} -I
 import os, sys
 if '--version' in sys.argv: print('agentfs 0.6.4')
 elif sys.argv[1] == 'run':
@@ -119,7 +119,7 @@ elif sys.argv[1] == 'run':
  os.execv(command[0], command)
 else: print('')
 `, { mode: 0o700 });
-	const nono = path.join(bin, "nono"); fs.writeFileSync(nono, `#!${selectedPython}\nprint('synthetic nono availability')\n`, { mode: 0o700 });
+	const nono = path.join(bin, "nono"); fs.writeFileSync(nono, `#!${selectedPython} -I\nprint('synthetic nono availability')\n`, { mode: 0o700 });
 	const runtime = { ...captureNativeRuntime(), python: selectedPython, cli: entry, agentfs, nono,
 		searchPath: (process.env.PATH ?? "").split(path.delimiter).filter(path.isAbsolute).join(path.delimiter),
 		environment: { HOME: home, XDG_CONFIG_HOME: config, TMPDIR: temporary,
@@ -533,6 +533,7 @@ process.send({pid:run.proc.pid}); await run.completion; })().catch(()=>process.e
 			'provider="bedrock"\nmodel="global.anthropic.claude-sonnet-5-5"\nbase_url="us-east-2"\nmax_context_tokens=128000\n');
 		const run = await f.start({ providerOverride: undefined, modelOverride: undefined }); const term = await run.completion;
 		expect(run.route.provider).toBe("bedrock");
+		expect(term.stopped).toBeUndefined();
 		expect(term).toMatchObject({ exitCode: 1, shutdown: "verified" });
 		const launch = JSON.parse(fs.readFileSync(path.join(f.artifactDir, "launch.json"), "utf8"));
 		expect(launch.env).toMatchObject({ AWS_CONFIG_FILE: "/dev/null", AWS_SHARED_CREDENTIALS_FILE: "/dev/null", AWS_EC2_METADATA_DISABLED: "true" });
