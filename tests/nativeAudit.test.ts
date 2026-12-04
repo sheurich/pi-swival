@@ -251,8 +251,12 @@ describe("profile-scoped requirements", {
 		expect(fs.readdirSync(path.join(home, ".config"))).toEqual(["swival"]);
 	});
 	it.each([
-		{ name: "explicit selected sanitizer profile", prefix: "", routing: { profile: "local" }, config: profileConfig,
+		{ name: "explicit selected sanitizer profile", prefix: "", routing: { profile: "protected" }, config: profileConfig,
 			project: "", reason: "POLICY_NOT_PROPAGATED", field: "sanitize_thinking" },
+		{ name: "explicit non-ChatGPT profile", prefix: 'active_profile = "audit"\n', routing: { profile: "local" },
+			config: profileConfig, project: "", reason: "PROVIDER_UNSUPPORTED", field: undefined },
+		{ name: "active non-ChatGPT profile", prefix: 'active_profile = "local"\n', routing: {},
+			config: profileConfig, project: "", reason: "PROVIDER_UNSUPPORTED", field: undefined },
 		{ name: "active selected sanitizer profile", prefix: 'active_profile = "protected"\n', routing: {}, config: profileConfig,
 			project: "", reason: "POLICY_NOT_PROPAGATED", field: "sanitize_thinking" },
 		{ name: "global unsupported requirement", prefix: 'llm_filter = "synthetic-required-filter"\n', routing: { profile: "audit" }, config: profileConfig,

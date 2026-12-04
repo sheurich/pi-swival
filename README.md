@@ -41,7 +41,7 @@ Configure model routing in `~/.config/swival/config.toml`. Swival reaches Bedroc
 - **Sequential chain:** `{ "chain": [{ "agent": "swival", "task": "..." }, { "agent": "self-review-worker", "task": "Given: {previous}\n..." }] }`.
 - **Async background runs:** pass `"async": true` on a single task, then query or stop with `"action": "status" | "resume" | "interrupt"` and `"id"`.
 - **Agent catalogue:** `{ "action": "list", "agentScope": "both" }` inspects discovered agents without spawning Swival.
-- **Native source-only audit:** `{ "audit": { "all": true } }` runs Swival `/audit` inside AgentFS on an isolated snapshot of `HEAD` (see [skills/auditing-with-swival/SKILL.md](skills/auditing-with-swival/SKILL.md)).
+- **Native source-only audit:** `{ "audit": { "all": true } }` runs Swival `/audit` with ChatGPT inside AgentFS on an isolated snapshot of `HEAD` (see [skills/auditing-with-swival/SKILL.md](skills/auditing-with-swival/SKILL.md)).
 
 See [skills/swival/SKILL.md](skills/swival/SKILL.md) for override parameters, custom agent frontmatter, and worktree patterns, or [examples/demo.md](examples/demo.md) for an end-to-end walkthrough.
 

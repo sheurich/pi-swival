@@ -31,17 +31,11 @@ A missing or invalid selected profile stops before launch, and any terminal rout
 
 Audit bounds: `paths` accepts up to 64 relative path/glob tokens without traversal or shell syntax; `workers` is `1..8`; `patchMaxTurns` is `1..100`; timeout defaults to 15 minutes (30-minute default ceiling). Native async is unsupported. Sessions using `registerNativeAuditTool` (`swival-native-audit`) accept only `audit` plus bounded model/sampling/timeout fields (`encryptSecretsOverride` accepts only `false`, admitting global `encrypt_secrets = true` while keeping the snapshot config inert).
 
-## Route capabilities
+## ChatGPT route
 
-| Provider / Route | Admission (`scripts/native_audit.py`) | Requirements |
-|---|---|---|
-| `chatgpt` | Admitted | Concrete model; complete interactive Swival login outside Pi beforehand; dedicated runtime-only auth-directory grant inside `HOME` (never added to `--add-dir` or model-tool roots). |
-| `openrouter` | Admitted | Concrete model and `OPENROUTER_API_KEY`; loopback OpenRouter-compatible endpoints require explicit `base_url`, `max_context_tokens`, and a dedicated endpoint key. |
-| `anthropic` | Admitted | Concrete model, unset `base_url`, and host-bridged `ANTHROPIC_API_KEY` or OAuth token. |
-| `bedrock` | Admitted (host session export) | Concrete model, AWS region in `base_url`, and short-lived `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_SESSION_TOKEN` exported on the host (`aws_profile` and SDK file fallback are withheld from the child). |
-| `geap` (`vertexai`) | Admitted (host ADC token) | Concrete bare model, `project`, `location`, and host-minted `GOOGLE_OAUTH_ACCESS_TOKEN` (55-minute cap; mid-run expiry or 401 fails closed with `CREDENTIAL_EXPIRED`). |
-| `generic`, `lmstudio`, `llamacpp`, `applefm`, `google` | Refused (`MODEL_REPLACEMENT_UNCONTROLLABLE`) | Dynamic model-list adapters that can substitute models on not-found errors. |
-| `command` | Refused (`COMMAND_EXECUTION_REQUIRED`) | Incompatible with `commands=none`. |
+Native audits require the `chatgpt` provider and a concrete model. A default, active profile, explicit profile, or provider override that selects another provider stops before credential acquisition or provider launch. This restriction does not change ordinary Swival delegation.
+
+Sign in with Swival outside Pi before auditing. The child receives only the dedicated ChatGPT auth directory inside `HOME`, which remains outside the model's tool roots. Leave `base_url` unset or use `https://chatgpt.com/backend-api/codex`. Native audits reject custom endpoints and keys in Swival config.
 
 Preflight rejects unpropagated or unsafe controls (`POLICY_NOT_PROPAGATED` for required encryption, request filters, `extra_body`, disabled prompt caching, or strict-read isolation; `PROFILE_UNAVAILABLE`, `ROUTE_INCOMPLETE`, `CREDENTIAL_INTERFACE_UNSUPPORTED`, `CONFIG_INVALID`, `RUNTIME_UNSUPPORTED`). Stop rather than disabling required controls.
 

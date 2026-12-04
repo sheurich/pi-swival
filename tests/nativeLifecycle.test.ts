@@ -51,7 +51,6 @@ report = {'version':1,'task':args[-1],'provider':manifest['route']['provider'],'
  'sandbox':{'mode':'builtin'},'network':'provider-only',
  'result':{'outcome':'success','exit_code':0,'answer':'synthetic source-only audit'}}
 if ${JSON.stringify(mode)} == 'auth-error': report['result'] = {'outcome':'error','exit_code':1,'error_message':'synthetic auth error'}
-if ${JSON.stringify(mode)} == 'bedrock-auth-failure': report['result'] = {'outcome':'error','exit_code':1,'error_message':'synthetic provider failure'}
 (snapshot / 'native-cli-report.json').write_text(json.dumps(report))
 print('synthetic CLI diagnostics', flush=True)
 if ${JSON.stringify(diagnosticReplay)}:
@@ -91,18 +90,6 @@ if ${JSON.stringify(mode)} in ('login-absent', 'login-expired'):
   with httpx.Client(transport=httpx.MockTransport(auth_http)) as client, patch.object(authenticator, 'get_httpx_client', return_value=client):
    auth.get_access_token()
 if ${JSON.stringify(mode)} == 'noisy': print('x' * (3 * 1024 * 1024), flush=True)
-if ${JSON.stringify(mode)}.startswith('credential-expired-'):
- sys.stderr.write('Error detail: SENTINEL_PRIVATE_CLOUD_ERROR\\n'); sys.stderr.flush()
- if ${JSON.stringify(mode)} == 'credential-expired-split':
-  sys.stderr.write('PI_SWIVAL_CREDENTIAL_'); sys.stderr.flush(); time.sleep(.05)
-  sys.stderr.write('EXPIRED\\n'); sys.stderr.flush()
-  signal.signal(signal.SIGTERM, signal.SIG_IGN)
-  while True: time.sleep(.05)
- sys.stderr.write('PI_SWIVAL_CREDENTIAL_EXPIRED'); sys.stderr.flush()
- sys.exit(int(${JSON.stringify(mode)}.rsplit('-', 1)[1]))
-if ${JSON.stringify(mode)} == 'bedrock-auth-failure':
- sys.stderr.write('botocore.exceptions.ClientError: ExpiredTokenException SENTINEL_AWS_ERROR\\n'); sys.stderr.flush()
- sys.exit(1)
 if ${JSON.stringify(mode)} == 'descendant':
  child = subprocess.Popen([sys.executable, '-c', 'import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(20)'])
  (root / 'descendant-ready').write_text('ready')
@@ -156,6 +143,24 @@ async function launched(f: ReturnType<typeof fixture>) {
 }
 
 describe("synchronous native CLI lifecycle", () => {
+	it.each(["openrouter", "anthropic", "bedrock", "geap", "vertexai"])(
+		"refuses %s before reading provider credentials or starting a native worker", async (provider) => {
+			const f = fixture();
+			const home = f.runtime.environment.HOME;
+			const pi = path.join(home, ".pi", "agent");
+			fs.mkdirSync(pi, { recursive: true });
+			fs.symlinkSync(path.join(f.source, "code.py"), path.join(pi, "auth.json"));
+			const marker = path.join(f.root, "unexpected-runtime-call");
+			for (const name of ["aws", "gcloud", "agentfs", "nono"]) {
+				fs.writeFileSync(path.join(path.dirname(f.runtime.cli), name),
+					`#!${f.runtime.python}\nfrom pathlib import Path\nPath(${JSON.stringify(marker)}).touch()\n`, { mode: 0o700 });
+			}
+			f.runtime.searchPath = path.dirname(f.runtime.cli) + path.delimiter + f.runtime.searchPath;
+			await expect(f.start({ providerOverride: provider })).rejects.toThrow(/only the ChatGPT provider/i);
+			expect(fs.existsSync(marker)).toBe(false);
+			expect(fs.existsSync(f.artifactDir)).toBe(false);
+		}, 15_000);
+
 	it.runIf(process.platform === "darwin").each(["Library", ".agentfs"])(
 		"refuses a source alias in the upstream %s write exception before launch", async (exception) => {
 			const f = fixture();
@@ -212,20 +217,20 @@ describe("synchronous native CLI lifecycle", () => {
 		const { inspectNativeAudit } = await import("../extensions/native-audit.js");
 		expect((await inspectNativeAudit(f.artifactDir, terminal.exitCode)).status).toBe("completed");
 	}, 20_000);
-	it.each([null, "http://127.0.0.1:8444/v1"])("freezes API defaults and endpoint %s without ChatGPT authority", async (endpoint) => {
+	it.each([null, "https://chatgpt.com/backend-api/codex"])("freezes ChatGPT defaults and endpoint %s", async (endpoint) => {
 		const f = fixture();
-		Object.assign(f.runtime.environment, { OPENROUTER_API_KEY: "synthetic-selected-api", CHATGPT_API_KEY: "synthetic-unrelated-chatgpt" });
+		Object.assign(f.runtime.environment, { OPENROUTER_API_KEY: "synthetic-unrelated", CHATGPT_API_KEY: "synthetic-chatgpt" });
 		fs.mkdirSync(path.join(f.runtime.environment.XDG_CONFIG_HOME, "swival"));
 		fs.writeFileSync(path.join(f.runtime.environment.XDG_CONFIG_HOME, "swival/config.toml"),
-			'provider="openrouter"\nmodel="example/concrete"\nmax_context_tokens=128000\n' + (endpoint ? `base_url="${endpoint}"\n` : ""));
+			'provider="chatgpt"\nmodel="gpt-offline"\nmax_context_tokens=128000\n' + (endpoint ? `base_url="${endpoint}"\n` : ""));
 		const run = await f.start({ providerOverride: undefined, modelOverride: undefined }); const term = await run.completion;
 		const launch = JSON.parse(fs.readFileSync(path.join(f.artifactDir, "launch.json"), "utf8"));
-		expect(launch.env.OPENROUTER_API_KEY).toBe("synthetic-selected-api");
-		for (const key of ["CHATGPT_API_KEY", "CHATGPT_TOKEN_DIR", "CHATGPT_AUTH_FILE"]) expect(launch.env[key]).toBeUndefined();
-		expect(fs.existsSync(path.join(f.runtime.environment.HOME, ".config/litellm/chatgpt"))).toBe(false);
+		expect(launch.env.CHATGPT_API_KEY).toBe("synthetic-chatgpt");
+		for (const key of ["OPENROUTER_API_KEY", "PYTHONPATH"]) expect(launch.env[key]).toBeUndefined();
 		const manifest = JSON.parse(fs.readFileSync(path.join(f.artifactDir, "manifest.json"), "utf8"));
-		expect(manifest.authStore).toBeUndefined(); expect(manifest.route).toMatchObject({ provider: "openrouter", model: "example/concrete", endpoint });
-		expect(JSON.stringify(manifest)).not.toContain("synthetic-selected-api");
+		expect(manifest.authStore.directory).toBe(path.join(f.runtime.environment.HOME, ".config/litellm/chatgpt"));
+		expect(manifest.route).toMatchObject({ provider: "chatgpt", model: "gpt-offline", endpoint });
+		expect(JSON.stringify(manifest)).not.toContain("synthetic-chatgpt");
 		const { inspectNativeAudit } = await import("../extensions/native-audit.js");
 		expect((await inspectNativeAudit(f.artifactDir, term.exitCode)).status).toBe("completed");
 	}, 20_000);
@@ -509,56 +514,4 @@ process.send({pid:run.proc.pid}); await run.completion; })().catch(()=>process.e
 			expect(result.answer).toBeUndefined();
 		}
 	});
-
-	it.each(["credential-expired-split", "credential-expired-eof-0", "credential-expired-eof-1"])(
-		"cancels %s PI_SWIVAL_CREDENTIAL_EXPIRED stderr without retaining private cloud diagnostics", async (mode) => {
-			const f = fixture(mode); const run = await f.start(); const term = await run.completion;
-			expect(term.exitCode).not.toBe(0); expect(term.shutdown).toBe("verified");
-			expect(term.stopped).toBe("CREDENTIAL_EXPIRED: short-lived provider credential expired during native audit; no fallback.");
-			expect(() => process.kill(-run.proc.pid!, 0)).toThrow();
-			const { inspectNativeAudit } = await import("../extensions/native-audit.js");
-			const result = await inspectNativeAudit(f.artifactDir, term.exitCode);
-			expect(result.status).toBe("failed"); expect(result.answer).toBeUndefined();
-			expect(fs.existsSync(path.join(f.artifactDir, "evidence/native-cli-report.json"))).toBe(true);
-			for (const text of retainedArtifactTexts(f.artifactDir, [JSON.stringify(term), JSON.stringify(result)])) {
-				expect(text).not.toContain("SENTINEL_PRIVATE_CLOUD_ERROR");
-			}
-		}, 20_000);
-	it("fails a Bedrock terminal auth failure once without retry or private stderr retention", async () => {
-		const f = fixture("bedrock-auth-failure");
-		Object.assign(f.runtime.environment, { AWS_ACCESS_KEY_ID: "ASIASYNTHETIC", AWS_SECRET_ACCESS_KEY: "SENTINEL_AWS_SECRET",
-			AWS_SESSION_TOKEN: "SENTINEL_AWS_SESSION" });
-		fs.mkdirSync(path.join(f.runtime.environment.XDG_CONFIG_HOME, "swival"));
-		fs.writeFileSync(path.join(f.runtime.environment.XDG_CONFIG_HOME, "swival/config.toml"),
-			'provider="bedrock"\nmodel="global.anthropic.claude-sonnet-5-5"\nbase_url="us-east-2"\nmax_context_tokens=128000\n');
-		const run = await f.start({ providerOverride: undefined, modelOverride: undefined }); const term = await run.completion;
-		expect(run.route.provider).toBe("bedrock");
-		expect(term.stopped).toBeUndefined();
-		expect(term).toMatchObject({ exitCode: 1, shutdown: "verified" });
-		const launch = JSON.parse(fs.readFileSync(path.join(f.artifactDir, "launch.json"), "utf8"));
-		expect(launch.env).toMatchObject({ AWS_CONFIG_FILE: "/dev/null", AWS_SHARED_CREDENTIALS_FILE: "/dev/null", AWS_EC2_METADATA_DISABLED: "true" });
-		expect(fs.readFileSync(path.join(f.artifactDir, "launches.log"), "utf8")).toBe("launch\n");
-		const { inspectNativeAudit } = await import("../extensions/native-audit.js");
-		const result = await inspectNativeAudit(f.artifactDir, term.exitCode);
-		expect(result.status).toBe("failed"); expect(result.answer).toBeUndefined();
-		expect(JSON.parse(fs.readFileSync(path.join(f.artifactDir, "evidence/native-cli-report.json"), "utf8")).result.outcome).toBe("error");
-		for (const text of retainedArtifactTexts(f.artifactDir, [JSON.stringify(term), JSON.stringify(result)])) {
-			for (const secret of ["SENTINEL_AWS_ERROR", "SENTINEL_AWS_SECRET", "SENTINEL_AWS_SESSION", "ASIASYNTHETIC"]) expect(text).not.toContain(secret);
-		}
-	}, 30_000);
-
-	it("cancels live execution fail-closed when sitecustomize emits PI_SWIVAL_SHIM_INSTALL_FAILED", async () => {
-		const f = fixture("complete", "PI_SWIVAL_SHIM_INSTALL_FAILED\n");
-		const run = await f.start();
-		const term = await run.completion;
-		expect(term).toMatchObject({
-			exitCode: 1,
-			shutdown: "verified",
-			stopped: "Native compatibility shim installation failed; refusing unverified route execution.",
-		});
-		const { inspectNativeAudit } = await import("../extensions/native-audit.js");
-		const result = await inspectNativeAudit(f.artifactDir, term.exitCode);
-		expect(result.status).toBe("failed");
-		expect(result.answer).toBeUndefined();
-	}, 20_000);
 });
