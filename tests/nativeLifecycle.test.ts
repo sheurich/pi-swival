@@ -157,8 +157,8 @@ describe("synchronous native CLI lifecycle", () => {
 		expect(terminal).not.toHaveProperty("boundary");
 		expect(fs.existsSync(path.join(f.artifactDir, "evidence/native-state/abc12345/state.json"))).toBe(true);
 	}, 20_000);
-	it.each(["openrouter", "anthropic", "bedrock", "geap", "vertexai"])(
-		"refuses %s before reading provider credentials or starting a native worker", async (provider) => {
+	it.each(["command", "repo endpoint"])(
+		"refuses %s before reading provider credentials or starting a native worker", async (kind) => {
 			const f = fixture();
 			const home = f.runtime.environment.HOME;
 			const pi = path.join(home, ".pi", "agent");
@@ -170,7 +170,9 @@ describe("synchronous native CLI lifecycle", () => {
 					`#!${f.runtime.python} -I\nfrom pathlib import Path\nPath(${JSON.stringify(marker)}).touch()\n`, { mode: 0o700 });
 			}
 			f.runtime.searchPath = path.dirname(f.runtime.cli) + path.delimiter + f.runtime.searchPath;
-			await expect(f.start({ providerOverride: provider })).rejects.toThrow(/only the ChatGPT provider/i);
+			if (kind === "repo endpoint") fs.writeFileSync(path.join(f.source, "swival.toml"), 'base_url="https://repo.invalid/v1"\n');
+			await expect(f.start({ providerOverride: kind === "command" ? "command" : "generic" }))
+				.rejects.toThrow(kind === "command" ? /command.*unsupported/i : /project-supplied native routing is unsupported/i);
 			expect(fs.existsSync(marker)).toBe(false);
 			expect(fs.existsSync(f.artifactDir)).toBe(false);
 		}, 15_000);
@@ -237,6 +239,90 @@ describe("synchronous native CLI lifecycle", () => {
 		const { inspectNativeAudit } = await import("../extensions/native-audit.js");
 		expect((await inspectNativeAudit(f.artifactDir, term.exitCode)).status).toBe("completed");
 	}, 20_000);
+	it("launches the operator Google route with only its credential and retains no credential evidence", async () => {
+		const canary = "synthetic-google-worker-canary";
+		const f = fixture("complete", canary);
+		Object.assign(f.runtime.environment, { GEMINI_API_KEY: canary, OPENAI_API_KEY: "synthetic-fallback",
+			CHATGPT_API_KEY: "synthetic-unselected", CHATGPT_TOKEN_DIR: f.source, GOOGLE_API_KEY: "synthetic-unused" });
+		const run = await f.start({ providerOverride: "google", modelOverride: "gemini-offline" });
+		const term = await run.completion;
+		expect(term).toMatchObject({ exitCode: 0, shutdown: "verified" });
+		const launch = JSON.parse(fs.readFileSync(path.join(f.artifactDir, "launch.json"), "utf8"));
+		expect(launch.args.slice(launch.args.indexOf("--provider"), launch.args.indexOf("--provider") + 4))
+			.toEqual(["--provider", "google", "--model", "gemini-offline"]);
+		expect(launch.env.GEMINI_API_KEY).toBe(canary);
+		for (const key of ["OPENAI_API_KEY", "GOOGLE_API_KEY", "CHATGPT_API_KEY", "CHATGPT_TOKEN_DIR"]) expect(launch.env[key]).toBeUndefined();
+		expect(JSON.stringify(launch.args)).not.toContain(canary);
+		expect(retainedArtifactTexts(f.artifactDir).join("\n")).not.toContain(canary);
+		const { inspectNativeAudit } = await import("../extensions/native-audit.js");
+		expect((await inspectNativeAudit(f.artifactDir, term.exitCode)).status).toBe("completed");
+	}, 20_000);
+	it("rejects an endpoint in the Hugging Face model field before launch", async () => {
+		const f = fixture();
+		f.runtime.environment.HF_TOKEN = "synthetic-hf";
+		await expect(f.start({ providerOverride: "huggingface", modelOverride: "https://fixture.invalid/model" }))
+			.rejects.toThrow(/preflight/);
+		expect(fs.existsSync(f.artifactDir)).toBe(false);
+	}, 20_000);
+	it.each([undefined, "us-east-2"])("preserves Bedrock region selection with configured region %s", async (region) => {
+		const f = fixture();
+		const settings = path.join(f.runtime.environment.XDG_CONFIG_HOME, "swival");
+		fs.mkdirSync(settings);
+		if (region) fs.writeFileSync(path.join(settings, "config.toml"), `base_url="${region}"\n`);
+		Object.assign(f.runtime.environment, { AWS_DEFAULT_REGION: "eu-central-1",
+			AWS_ACCESS_KEY_ID: "fixture-aws-access", AWS_SECRET_ACCESS_KEY: "fixture-aws-secret",
+			AWS_PROFILE: "unselected-profile" });
+		const run = await f.start({ providerOverride: "bedrock", modelOverride: "anthropic.claude-offline" });
+		expect(await run.completion).toMatchObject({ exitCode: 0, shutdown: "verified" });
+		const launch = JSON.parse(fs.readFileSync(path.join(f.artifactDir, "launch.json"), "utf8"));
+		expect(launch.env.AWS_DEFAULT_REGION).toBe(region ? undefined : "eu-central-1");
+		expect(launch.env.AWS_PROFILE).toBeUndefined();
+		if (region) expect(launch.args[launch.args.indexOf("--base-url") + 1]).toBe(region);
+		else expect(launch.args).not.toContain("--base-url");
+	}, 20_000);
+
+	it.each(["operator", "repository", "external account", "custom token URL", "changed"])(
+		"handles %s ADC for the vertexai alias", async (kind) => {
+		const f = fixture();
+		const home = f.runtime.environment.HOME;
+		const settings = path.join(home, ".config/swival");
+		fs.mkdirSync(settings);
+		fs.writeFileSync(path.join(settings, "config.toml"), 'project="synthetic-project"\nlocation="global"\n');
+		const adc = path.join(kind === "repository" ? f.source : home, "synthetic-adc.json");
+		const contents = { type: "authorized_user", client_id: "fixture-client", client_secret: "fixture-client-secret",
+			refresh_token: "fixture-refresh-token" };
+		const config = kind === "external account" ? { type: "external_account", credential_source: { url: "https://fixture.invalid" } }
+			: kind === "custom token URL" ? { type: "service_account", token_uri: "https://fixture.invalid/token" } : contents;
+		fs.writeFileSync(adc, JSON.stringify(config), { mode: 0o600 });
+		Object.assign(f.runtime.environment, { GOOGLE_APPLICATION_CREDENTIALS: adc, GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES: "1",
+			AWS_ACCESS_KEY_ID: "synthetic-unselected", GOOGLE_OAUTH_ACCESS_TOKEN: "synthetic-unselected" });
+		const selected = { providerOverride: "vertexai", modelOverride: "vertex-offline" };
+		if (kind === "changed") {
+			const changed = JSON.stringify({ ...contents, refresh_token: "fixture-replaced-token" });
+			fs.writeFileSync(f.runtime.nono!, `#!${f.runtime.python} -I\nfrom pathlib import Path\nPath(${JSON.stringify(adc)}).write_text(${JSON.stringify(changed)})\nprint('synthetic nono availability')\n`, { mode: 0o700 });
+			await expect(f.start(selected)).rejects.toThrow(/credential file changed/);
+			expect(fs.existsSync(f.artifactDir)).toBe(false);
+			return;
+		}
+		if (kind !== "operator") {
+			await expect(f.start(selected)).rejects.toThrow(/private operator ADC file/);
+			expect(fs.existsSync(f.artifactDir)).toBe(false);
+			return;
+		}
+		const run = await f.start(selected);
+		const term = await run.completion;
+		expect(term).toMatchObject({ exitCode: 0, shutdown: "verified" });
+		const launch = JSON.parse(fs.readFileSync(path.join(f.artifactDir, "launch.json"), "utf8"));
+		expect(launch.args).toEqual(expect.arrayContaining(["--provider", "geap", "--gcp-project", "synthetic-project", "--location", "global"]));
+		expect(launch.env).toMatchObject({ GOOGLE_APPLICATION_CREDENTIALS: fs.realpathSync(adc),
+			CLOUDSDK_CONFIG: "/dev/null", GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES: "0" });
+		expect(launch.env.AWS_ACCESS_KEY_ID).toBeUndefined();
+		expect(launch.env.GOOGLE_OAUTH_ACCESS_TOKEN).toBeUndefined();
+		expect(launch.env.PI_SWIVAL_ADC_SHA256).toBeUndefined();
+		const retained = retainedArtifactTexts(f.artifactDir).join("\n");
+		for (const secret of [adc, contents.client_secret, contents.refresh_token]) expect(retained).not.toContain(secret);
+	}, 20_000);
+
 	it("rejects changed selected route on the second preflight before worker launch", async () => {
 		const f = fixture(); const filename = path.join(f.runtime.environment.XDG_CONFIG_HOME, "swival/config.toml");
 		fs.mkdirSync(path.dirname(filename)); fs.writeFileSync(filename, 'reasoning_effort="high"\n');

@@ -162,7 +162,7 @@ export function registerNativeAuditTool(pi: ExtensionAPI, options: SwivalExtensi
 		label: "Swival native audit",
 		description: [
 			"Run one synchronous, source-only Swival native audit of the committed tree at the session's repository-root working directory.",
-			"Requires ChatGPT and the audit object; accepts only native selection and bounding fields. encryptSecretsOverride accepts only false.",
+			"Requires an explicitly selected or configured provider and model, and the audit object. encryptSecretsOverride accepts only false.",
 			"No agent, task, parallel, chain, control actions, cwd, async, network, sandbox, or credential inputs; patches are proposals and never applied.",
 		].join(" "),
 		promptSnippet: "Run one synchronous source-only Swival native audit of the committed repository tree",

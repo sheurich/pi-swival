@@ -1,6 +1,6 @@
 /**
  * Native audit orchestration: parameter admission, CLI argument construction,
- * ChatGPT auth preparation, committed snapshot preparation,
+ * operator credential handoff, committed snapshot preparation,
  * live process-group ownership with diagnostic collection, and fail-closed
  * finalization that exports evidence only after verified shutdown.
  *
@@ -18,12 +18,14 @@ import {
 	NATIVE_FILE_LIMIT,
 	NATIVE_MAX_ENTRIES,
 	NATIVE_PARAM_NAMES,
+	NATIVE_PROVIDER_ENV,
 	NATIVE_TOTAL_LIMIT,
 	SCRIPT_ROOT,
 	type NativeAuditLaunch,
 	type NativeAuditOptions,
+	type NativeAuditProvider,
+	type NativeAuditRoute,
 	type NativeOwnership,
-	type NativeChatGPTRoute,
 	type NativeRuntime,
 	type NativeTerminal,
 	type RunMeta,
@@ -33,6 +35,7 @@ import {
 	boundedExec,
 	canonicalRuntimePath,
 	createCommittedSnapshot,
+	admitNativeAdc,
 	prepareNativeAuthStore,
 	resolveTrustedGit,
 	sourceIdentity,
@@ -92,7 +95,7 @@ export function validateNativeAuditParams(params: Record<string, unknown>): Nati
 		patchMaxTurns: integer("patchMaxTurns", 50, 100) };
 }
 
-export function buildNativeAuditArgs(snapshot: string, route: NativeChatGPTRoute, audit: NativeAuditOptions): string[] {
+export function buildNativeAuditArgs(snapshot: string, route: NativeAuditRoute, audit: NativeAuditOptions): string[] {
 	const args = ["--base-dir", snapshot, "--sandbox", "builtin", "--network", "provider-only",
 		"--commands", "none", "--files", "some", "--oneshot-commands",
 		"--no-instructions", "--no-skills", "--no-metaskills", "--no-mcp",
@@ -100,6 +103,7 @@ export function buildNativeAuditArgs(snapshot: string, route: NativeChatGPTRoute
 		"--no-web-search", "--no-model-routing", "--no-decisions",
 		"--provider", route.provider, "--model", route.model, "--report", path.join(snapshot, "native-cli-report.json")];
 	if (route.endpoint != null) args.push("--base-url", route.endpoint);
+	if (route.provider === "geap" && route.project && route.location) args.push("--gcp-project", route.project, "--location", route.location);
 	if (route.reasoningEffort != null) args.push("--reasoning-effort", route.reasoningEffort);
 	for (const [key, value] of Object.entries(route.options)) {
 		if (value != null) args.push(`--${key.replaceAll("_", "-")}`, String(value));
@@ -111,9 +115,14 @@ export function buildNativeAuditArgs(snapshot: string, route: NativeChatGPTRoute
 
 // -------------------------------------------------------- environment --
 
-/** Preflight gets presence markers only for policy and transport requirements. */
+const BEDROCK_REGION_ENV = ["AWS_REGION_NAME", "AWS_REGION", "AWS_DEFAULT_REGION"] as const;
+
+/** Preflight gets nonsecret selectors and presence markers, never credentials. */
 export function nativePreflightEnvironment(input: NodeJS.ProcessEnv, searchPath: string): NodeJS.ProcessEnv {
 	const env = nativeRuntimeEnvironment(input, searchPath);
+	for (const key of [...BEDROCK_REGION_ENV, "GOOGLE_CLOUD_PROJECT"]) {
+		if (input[key] !== undefined) env[key] = input[key];
+	}
 	for (const key of Object.keys(input)) {
 		if (["http_proxy", "https_proxy", "all_proxy"].includes(key.toLowerCase()) || PREFLIGHT_PRESENCE_KEYS.has(key)) {
 			env[key] = input[key] ? "present" : "";
@@ -135,10 +144,12 @@ function nativeRuntimeEnvironment(input: NodeJS.ProcessEnv, searchPath: string):
 	return env;
 }
 
-/** Forward the ChatGPT key only to the worker. Auth paths are set after validation. */
-export function nativeEnvironment(input: NodeJS.ProcessEnv, searchPath: string): NodeJS.ProcessEnv {
+/** Only the selected provider's credentials reach the worker. File paths are validated separately. */
+export function nativeEnvironment(input: NodeJS.ProcessEnv, searchPath: string, provider: NativeAuditProvider): NodeJS.ProcessEnv {
 	const env = nativeRuntimeEnvironment(input, searchPath);
-	if (input.CHATGPT_API_KEY !== undefined) env.CHATGPT_API_KEY = input.CHATGPT_API_KEY;
+	for (const key of NATIVE_PROVIDER_ENV[provider]) {
+		if (input[key]?.trim()) env[key] = input[key];
+	}
 	return env;
 }
 
@@ -301,14 +312,34 @@ export async function prepareNativeAudit(
 	};
 	const { route } = await preflight();
 	checkCancelled();
-	const env = nativeEnvironment(input, trustedGit.env.PATH!);
-	const credential = env.CHATGPT_API_KEY?.trim();
-	const redactSecrets = credential && credential.length >= 4 ? [credential] : [];
-	const authStore = await prepareNativeAuthStore(input, [...protectedRoots, runDir]);
-	env.CHATGPT_TOKEN_DIR = authStore.directory;
-	env.CHATGPT_AUTH_FILE = authStore.filename;
+	const searchPath = trustedGit.env.PATH!;
+	const env = nativeEnvironment(input, searchPath, route.provider);
+	const redactSecrets = NATIVE_PROVIDER_ENV[route.provider].flatMap((key) => {
+		const value = env[key];
+		return value ? [...new Set([value, value.trim()])].filter((secret) => secret.length >= 4) : [];
+	});
+	const authStore = route.provider === "chatgpt" ? await prepareNativeAuthStore(input, [...protectedRoots, runDir]) : undefined;
+	if (authStore) {
+		env.CHATGPT_TOKEN_DIR = authStore.directory;
+		env.CHATGPT_AUTH_FILE = authStore.filename;
+	}
+	if (route.provider === "bedrock") {
+		if (!env.AWS_ACCESS_KEY_ID || !env.AWS_SECRET_ACCESS_KEY) {
+			throw new Error("Native Bedrock requires operator AWS credentials in the environment; profiles and ambient discovery are unsupported.");
+		}
+		Object.assign(env, { AWS_CONFIG_FILE: "/dev/null", AWS_SHARED_CREDENTIALS_FILE: "/dev/null", AWS_EC2_METADATA_DISABLED: "true" });
+		for (const key of BEDROCK_REGION_ENV) {
+			if (route.endpoint === null && input[key]) env[key] = input[key];
+		}
+	}
+	const adc = route.provider === "geap" ? await admitNativeAdc(input.GOOGLE_APPLICATION_CREDENTIALS, runDir, protectedRoots) : undefined;
+	if (adc) {
+		Object.assign(env, { GOOGLE_APPLICATION_CREDENTIALS: adc.filename, GOOGLE_CLOUD_PROJECT: route.project,
+			PI_SWIVAL_ADC_SHA256: adc.sha256, CLOUDSDK_CONFIG: "/dev/null", GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES: "0" });
+		redactSecrets.push(adc.filename);
+	}
 	await assertRuntimePaths();
-	await boundedExec(nono, ["--version"], cwd, undefined, env, 5000, 16384);
+	await boundedExec(nono, ["--version"], cwd, undefined, nativeRuntimeEnvironment(input, searchPath), 5000, 16384);
 	await assertRuntimePaths();
 	checkCancelled();
 	await fs.mkdir(path.dirname(runDir), { recursive: true, mode: 0o700 });
@@ -344,6 +375,9 @@ export async function prepareNativeAudit(
 		await fs.writeFile(path.join(runDir, "run-meta.json"), JSON.stringify(meta), { mode: 0o600 });
 		checkCancelled();
 		await assertRuntimePaths();
+		if (adc && !isDeepStrictEqual(adc, await admitNativeAdc(input.GOOGLE_APPLICATION_CREDENTIALS, runDir, protectedRoots))) {
+			throw new Error("Native GEAP credential file changed during preparation.");
+		}
 		// No asynchronous work may separate this final check from spawn.
 		checkCancelled();
 	} catch (error) {
@@ -352,7 +386,7 @@ export async function prepareNativeAudit(
 	}
 	// The pinned interpreter runs the CLI through the launcher so the Phase 4.5
 	// adjudication hook installs lazily without touching PYTHONPATH.
-	const launcherArgs = ["-B", NATIVE_AUDIT_SCRIPT, "--launch", cli, ...args];
+	const launcherArgs = ["-I", "-B", NATIVE_AUDIT_SCRIPT, "--launch", cli, ...args];
 	// Keep startup outside the committed source and pass the snapshot as Swival's base directory.
 	const proc = spawn(python, launcherArgs, {
 		cwd: runDir, env, shell: false, detached: true, stdio: ["ignore", "pipe", "pipe"] });

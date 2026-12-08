@@ -556,11 +556,23 @@ export interface NativeRoute {
 	location?: string;
 }
 
-export interface NativeChatGPTRoute extends Omit<NativeRoute, "project" | "location"> {
-	provider: "chatgpt";
-	endpoint: typeof NATIVE_CHATGPT_ENDPOINT | null;
-	reportIdentity: { provider: "chatgpt"; model: string };
-}
+/** Worker environment keys, keyed by the admitted CLI provider after alias normalization. */
+export const NATIVE_PROVIDER_ENV = {
+	chatgpt: ["CHATGPT_API_KEY"],
+	anthropic: ["ANTHROPIC_API_KEY"],
+	openrouter: ["OPENROUTER_API_KEY"],
+	bedrock: ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"],
+	geap: [], // The ADC path requires separate validation before it enters the worker environment.
+	google: ["GEMINI_API_KEY"],
+	huggingface: ["HF_TOKEN"],
+	lmstudio: [],
+	llamacpp: [],
+	applefm: [],
+	generic: ["OPENAI_API_KEY"],
+} as const;
+
+export type NativeAuditProvider = keyof typeof NATIVE_PROVIDER_ENV;
+export type NativeAuditRoute = NativeRoute & { provider: NativeAuditProvider };
 
 export interface NativeRuntime {
 	python?: string;
@@ -612,7 +624,7 @@ export interface NativeOwnership {
 }
 
 export interface NativeAuditLaunch {
-	route: NativeChatGPTRoute;
+	route: NativeAuditRoute;
 	meta: RunMeta;
 	proc: ChildProcess;
 	completion: Promise<NativeTerminal>;

@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { validateNativeAuditParams } from "../extensions/native-audit.js";
 import * as native from "../extensions/native-audit.js";
-import { NATIVE_CHATGPT_ENDPOINT, type NativeChatGPTRoute } from "../extensions/contracts.js";
+import { NATIVE_CHATGPT_ENDPOINT, type NativeAuditRoute } from "../extensions/contracts.js";
 
-const chatgptRoute: NativeChatGPTRoute = { version: 2, runtime: { swival: "1.9.8", litellm: "1.111.1" },
+const chatgptRoute: NativeAuditRoute = { version: 2, runtime: { swival: "1.9.8", litellm: "1.111.1" },
 	provider: "chatgpt", model: "gpt-offline", endpoint: null, profile: null, reasoningEffort: null, options: {},
 	selection: { profileSource: null, explicitFields: [] }, reportIdentity: { provider: "chatgpt", model: "gpt-offline" } };
 
@@ -37,19 +37,46 @@ describe("native CLI launch contract", () => {
 			GOOGLE_OAUTH_ACCESS_TOKEN: "synthetic-google", CHATGPT_API_BASE: "https://offline.invalid/secret" };
 		const env = native.nativePreflightEnvironment(input, "/trusted/bin");
 		expect(env).toMatchObject({ CHATGPT_API_BASE: "present", LITELLM_MODE: "PRODUCTION" });
-		const worker = native.nativeEnvironment(input, "/trusted/bin");
+		const worker = native.nativeEnvironment(input, "/trusted/bin", "chatgpt");
 		expect(worker.CHATGPT_API_KEY).toBe("synthetic-chatgpt");
 		for (const name of Object.keys(input).filter((key) => key !== "HOME")) {
 			if (name !== "CHATGPT_API_BASE") expect(env[name]).toBeUndefined();
 			if (name !== "CHATGPT_API_KEY") expect(worker[name]).toBeUndefined();
 		}
 	});
-	it.each(["openrouter", "anthropic", "bedrock", "geap"])("can inspect legacy %s routes but cannot launch them", (provider) => {
-		const route = { ...chatgptRoute, provider, reportIdentity: { provider, model: chatgptRoute.model },
+	it.each([
+		["anthropic", ["ANTHROPIC_API_KEY"]], ["openrouter", ["OPENROUTER_API_KEY"]],
+		["bedrock", ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"]], ["geap", []],
+		["google", ["GEMINI_API_KEY"]], ["huggingface", ["HF_TOKEN"]], ["lmstudio", []],
+		["llamacpp", []], ["applefm", []], ["generic", ["OPENAI_API_KEY"]],
+	] as const)("passes only the selected %s credential variables", (provider, keys) => {
+		const names = ["ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN",
+			"AWS_PROFILE", "GOOGLE_APPLICATION_CREDENTIALS", "GEMINI_API_KEY", "HF_TOKEN", "OPENAI_API_KEY", "CHATGPT_API_KEY"];
+		const input = Object.fromEntries(names.map((key) => [key, `synthetic-${key}`]));
+		const worker = native.nativeEnvironment(input, "/trusted/bin", provider);
+		expect(names.filter((key) => key in worker).sort()).toEqual([...keys].sort());
+		for (const key of keys) expect(worker[key]).toBe(input[key]);
+	});
+	it.each(["openrouter", "anthropic", "bedrock", "geap"])("admits %s through the pinned metadata contract", (provider) => {
+		const model = provider === "geap" ? "claude-sonnet-5-5@default" : chatgptRoute.model;
+		const route = { ...chatgptRoute, provider, model, reportIdentity: { provider, model },
 			...(provider === "bedrock" ? { endpoint: "us-east-2" } : {}),
 			...(provider === "geap" ? { project: "legacy-project", location: "global" } : {}) };
 		expect(native.parseNativeRoute(route)).toEqual(route);
-		expect(() => native.parseNativePreflight(JSON.stringify(route), true)).toThrow(/preflight/i);
+		expect(native.parseNativePreflight(JSON.stringify(route), true).route).toEqual(route);
+	});
+	it.each([
+		["fixture/model", true],
+		["huggingface/novita/fixture/model", true],
+		["fixture/model:preferred", true],
+		["https://fixture.invalid/model", false],
+		["huggingface/https://fixture.invalid/model", false],
+	])("requires a Hugging Face repository ID: %s", (model, allowed) => {
+		const provider = "huggingface";
+		const route = { ...chatgptRoute, provider, model, reportIdentity: { provider, model } };
+		const parse = () => native.parseNativePreflight(JSON.stringify(route), true);
+		if (allowed) expect(parse().route).toEqual(route);
+		else expect(parse).toThrow(/preflight/);
 	});
 	it("rejects malformed route metadata and unknown failure codes without echoing values", () => {
 		const parse = (native as any).parseNativePreflight;
@@ -62,7 +89,7 @@ describe("native CLI launch contract", () => {
 		const route = chatgptRoute;
 		expect(parse(JSON.stringify(route), true).route).toEqual(route);
 		for (const mutation of [{ version: 1 }, { endpoint: "http://user:synthetic-secret@offline.invalid" }, { endpoint: "https://offline.invalid" },
-			{ provider: "synthetic\nsecret" }, { options: { api_key: "synthetic-secret" } },
+			{ provider: "synthetic\nsecret" }, { provider: "command", reportIdentity: { provider: "command", model: route.model } }, { options: { api_key: "synthetic-secret" } },
 			{ runtime: { swival: "unproved", litellm: "1.111.1" } }, { selection: { profileSource: "explicit", explicitFields: [] } },
 			{ reportIdentity: { provider: "chatgpt", model: "replacement" } },
 			{ selection: { profileSource: null, explicitFields: ["baseUrl"] } }]) {
@@ -76,7 +103,7 @@ describe("native CLI launch contract", () => {
 		expect(environment).toBeTypeOf("function");
 		const env = environment({ HOME: "/synthetic/home", PATH: "/trusted/bin", CHATGPT_TOKEN_DIR: "/synthetic/auth",
 			NODE_OPTIONS: "hostile", PYTHONPATH: "/hostile", AGENTFS: "1", NONO_ACTIVE: "1", SWIVAL_AGENTFS_ACTIVE: "1",
-			LITELLM_LOCAL_MODEL_COST_MAP: "False", UNRELATED_TOKEN: "synthetic" }, "/trusted/bin");
+			LITELLM_LOCAL_MODEL_COST_MAP: "False", UNRELATED_TOKEN: "synthetic" }, "/trusted/bin", "chatgpt");
 		expect(env).toMatchObject({ HOME: "/synthetic/home", PATH: "/trusted/bin",
 			LITELLM_LOCAL_MODEL_COST_MAP: "True", NONO_NO_UPDATE_CHECK: "1" });
 		for (const name of ["CHATGPT_TOKEN_DIR", "NODE_OPTIONS", "PYTHONPATH", "AGENTFS", "NONO_ACTIVE", "SWIVAL_AGENTFS_ACTIVE", "UNRELATED_TOKEN"]) expect(env[name]).toBeUndefined();

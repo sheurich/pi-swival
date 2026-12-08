@@ -12,11 +12,13 @@ import * as path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import {
 	NATIVE_CHATGPT_ENDPOINT,
+	NATIVE_PROVIDER_ENV,
 	NATIVE_COMPATIBILITY_MANIFEST,
 	NATIVE_FILE_LIMIT,
 	NATIVE_MAX_ENTRIES,
 	type NativeAuditResult,
-	type NativeChatGPTRoute,
+	type NativeAuditProvider,
+	type NativeAuditRoute,
 	type NativeRoute,
 	type NativeTerminal,
 } from "./contracts.js";
@@ -116,6 +118,17 @@ export function readNativeTerminal(runDir: string): NativeTerminal | undefined {
 const routeIdentifier = (value: unknown, limit = 160): value is string => typeof value === "string" &&
 	value.length > 0 && value.length <= limit && /^[A-Za-z0-9][A-Za-z0-9_./:-]*$/.test(value) &&
 	!/[A-Za-z0-9]{40,}|(?:^|\/)\.\.?(?:\/|$)/.test(value);
+function nativeModelIdentifier(value: unknown, provider: string): value is string {
+	if (typeof value !== "string" || value.length > 160) return false;
+	if (provider === "huggingface") {
+		const bare = value.replace(/^huggingface\//, "");
+		return routeIdentifier(value) &&
+			/^(?:[A-Za-z0-9_][A-Za-z0-9_.-]*\/){1,2}[A-Za-z0-9_][A-Za-z0-9_.-]*(?::[A-Za-z0-9_][A-Za-z0-9_.-]*)?$/.test(bare);
+	}
+	if (!value.includes("@")) return routeIdentifier(value);
+	const [base, version, ...extra] = value.split("@");
+	return provider === "geap" && routeIdentifier(base) && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$/.test(version) && !extra.length;
+}
 const awsRegionIdentifier = (value: unknown): value is string => typeof value === "string" && /^[a-z]{2}(?:-[a-z]+)+-[0-9]+$/.test(value);
 const routeOptions = new Set(["max_output_tokens", "max_turns", "provider_timeout", "retries", "temperature", "top_p", "seed", "max_context_tokens"]);
 const explicitRouteFields = new Set(["profile", "provider", "model", "reasoningEffort", "temperature", "topP", "seed",
@@ -128,7 +141,7 @@ export function parseNativeRoute(value: unknown): NativeRoute {
 		...(isPlainRecord(value) && value.provider === "geap" ? ["project", "location"] : [])]);
 	if (!isPlainRecord(value) || value.version !== 2 || !hasOnlyFields(value, allowedFields) ||
 		!isDeepStrictEqual(value.runtime, { ...NATIVE_COMPATIBILITY_MANIFEST }) ||
-		!routeIdentifier(value.provider, 40) || !routeIdentifier(value.model) ||
+		!routeIdentifier(value.provider, 40) || !nativeModelIdentifier(value.model, value.provider) ||
 		!(value.profile === null || routeIdentifier(value.profile, 80)) ||
 		!(value.reasoningEffort === null || ["none", "minimal", "low", "medium", "high", "xhigh", "default"].includes(value.reasoningEffort)) ||
 		!isPlainRecord(value.options) || !isPlainRecord(value.selection) || !isPlainRecord(value.reportIdentity)) throw routeFailure();
@@ -136,7 +149,7 @@ export function parseNativeRoute(value: unknown): NativeRoute {
 		if (!routeIdentifier(value.project, 128) || !routeIdentifier(value.location, 64) || value.endpoint !== null || value.model.includes("/")) throw routeFailure();
 	}
 	if (value.provider === "bedrock") {
-		if (!awsRegionIdentifier(value.endpoint)) throw routeFailure();
+		if (value.endpoint !== null && !awsRegionIdentifier(value.endpoint)) throw routeFailure();
 	} else if (value.endpoint !== null) {
 		if (typeof value.endpoint !== "string" || value.endpoint.length > 512 ||
 			!/^https?:\/\/[A-Za-z0-9.:[\]-]+(?::[0-9]+)?(?:\/[A-Za-z0-9_./-]*)?$/.test(value.endpoint) ||
@@ -156,7 +169,9 @@ export function parseNativeRoute(value: unknown): NativeRoute {
 		(value.profile === null) !== (selection.profileSource === null) ||
 		(selection.profileSource === "explicit") !== selection.explicitFields.includes("profile") ||
 		!hasOnlyFields(value.reportIdentity, new Set(["provider", "model"])) ||
-		value.reportIdentity.provider !== value.provider || value.reportIdentity.model !== value.model) throw routeFailure();
+		value.reportIdentity.provider !== value.provider ||
+		(value.reportIdentity.model !== value.model && !(value.provider === "anthropic" &&
+			routeIdentifier(value.reportIdentity.model) && `anthropic/${value.reportIdentity.model}` === value.model))) throw routeFailure();
 	const options: Record<string, number | null> = {};
 	for (const [key, option] of Object.entries(value.options)) {
 		if (!routeOptions.has(key) || !(option === null || typeof option === "number" && Number.isFinite(option) && Math.abs(option) <= Number.MAX_SAFE_INTEGER)) throw routeFailure();
@@ -173,7 +188,7 @@ const preflightReasons: Record<string, string> = {
 	PROFILE_UNAVAILABLE: "Selected profile is unavailable; no fallback.",
 	ROUTE_INCOMPLETE: "Configured provider and model are required; no implicit route or fallback.",
 	CREDENTIAL_INTERFACE_UNSUPPORTED: "Selected route needs an unsupported credential interface or grant.",
-	PROVIDER_UNSUPPORTED: "Native audit supports only the ChatGPT provider.",
+	PROVIDER_UNSUPPORTED: "The command provider is unsupported for native audit.",
 	MODEL_REPLACEMENT_UNCONTROLLABLE: "This runtime can replace the selected model after model-not-found; no launch.",
 	ROUTE_SELECTOR_UNSUPPORTED: "Automatic or multi-model selection is unsupported; select a concrete model.",
 	CONFIG_INVALID: "Native configuration is invalid or contains unknown requirements.",
@@ -188,7 +203,7 @@ const policyFields = new Set(["encrypt_secrets", "secret_shield", "llm_filter", 
 	"nono_profile", "nono_rollback", "nono_block_net", "nono_allow_domain", "nono_network_profile", "nono_credential", "nono_audit_integrity",
 	"web_search"]);
 
-export function parseNativePreflight(output: string, success: boolean): { route: NativeChatGPTRoute; scope?: unknown } {
+export function parseNativePreflight(output: string, success: boolean): { route: NativeAuditRoute; scope?: unknown } {
 	let value: unknown;
 	try { value = JSON.parse(output); } catch { throw routeFailure(); }
 	if (isPlainRecord(value) && value.ok === false && hasOnlyFields(value, new Set(["ok", "reason", "field"]))) {
@@ -201,11 +216,11 @@ export function parseNativePreflight(output: string, success: boolean): { route:
 	}
 	if (!success || !isPlainRecord(value)) throw routeFailure();
 	const { scope, ...metadata } = value;
-	if (metadata.provider !== "chatgpt" ||
-		(metadata.endpoint !== null && metadata.endpoint !== NATIVE_CHATGPT_ENDPOINT)) throw routeFailure();
 	const route = parseNativeRoute(metadata);
-	return { route: { ...route, provider: "chatgpt", endpoint: metadata.endpoint,
-		reportIdentity: { provider: "chatgpt", model: route.model } }, ...(scope === undefined ? {} : { scope }) };
+	if (!Object.hasOwn(NATIVE_PROVIDER_ENV, route.provider) ||
+		(route.provider === "chatgpt" && route.endpoint !== null && route.endpoint !== NATIVE_CHATGPT_ENDPOINT) ||
+		(route.provider === "generic" && route.endpoint === null)) throw routeFailure();
+	return { route: { ...route, provider: route.provider as NativeAuditProvider }, ...(scope === undefined ? {} : { scope }) };
 }
 
 // ----------------------------------------------- finding identity --
