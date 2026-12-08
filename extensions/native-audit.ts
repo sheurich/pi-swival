@@ -336,7 +336,7 @@ export async function prepareNativeAudit(
 	if (adc) {
 		Object.assign(env, { GOOGLE_APPLICATION_CREDENTIALS: adc.filename, GOOGLE_CLOUD_PROJECT: route.project,
 			PI_SWIVAL_ADC_SHA256: adc.sha256, CLOUDSDK_CONFIG: "/dev/null", GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES: "0" });
-		redactSecrets.push(adc.filename);
+		redactSecrets.push(adc.filename, ...adc.secrets);
 	}
 	await assertRuntimePaths();
 	await boundedExec(nono, ["--version"], cwd, undefined, nativeRuntimeEnvironment(input, searchPath), 5000, 16384);
@@ -581,7 +581,14 @@ function scanDirectory(runDir: string, directory: string, budget: { entries: num
 }
 
 /** Copy the released report, audit state, and finding report/patch pairs out of the snapshot within fixed budgets. */
-function preserveEvidence(runDir: string, secrets: readonly string[]): void {
+function preserveEvidence(runDir: string, rawSecrets: readonly string[]): void {
+	const jsonEscape = (value: string) => JSON.stringify(value).slice(1, -1);
+	const secrets = [...new Set(rawSecrets.flatMap((secret) => {
+		const escaped = jsonEscape(secret);
+		const ascii = escaped.replace(/[\u007f-\uffff]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
+		// An error message may itself quote JSON before the evidence writer serializes it.
+		return [secret, escaped, ascii, jsonEscape(escaped), jsonEscape(ascii)];
+	}))].sort((a, b) => b.length - a.length);
 	const snapshot = path.join(runDir, "snapshot");
 	const evidence = path.join(runDir, "evidence");
 	const budget: EvidenceBudget = { entries: 0, bytes: 0, paths: new Set() };

@@ -185,7 +185,9 @@ export async function admitNativeAdc(filename: string | undefined, runDir: strin
 					.some((key) => Object.hasOwn(adc, key)) ||
 				!(adc.type === "authorized_user" && (adc.token_uri === undefined || adc.token_uri === tokenUri) ||
 				  adc.type === "service_account" && adc.token_uri === tokenUri)) throw new Error();
-			return { filename: canonical, sha256: createHash("sha256").update(contents).digest("hex") };
+			const secrets = [adc.refresh_token, adc.client_secret, adc.private_key, adc.token, adc.rapt_token]
+				.filter((value): value is string => typeof value === "string" && value.length >= 4);
+			return { filename: canonical, sha256: createHash("sha256").update(contents).digest("hex"), secrets };
 		} finally { await file.close(); }
 	} catch {
 		throw new Error("Native GEAP requires a private operator ADC file outside source, Git, and artifacts, with standard Google user or service account credentials and no redirection.");

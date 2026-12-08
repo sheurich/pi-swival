@@ -99,6 +99,7 @@ class NativeEntryTests(unittest.TestCase):
 
     def test_geap_adc_uses_only_the_admitted_bytes(self):
         import google.auth
+        from litellm.llms.vertex_ai.vertex_llm_base import VertexBase
 
         filename = self.root / "adc.json"
         admitted = {"type": "authorized_user", "client_id": "synthetic-client",
@@ -108,7 +109,8 @@ class NativeEntryTests(unittest.TestCase):
         filename.chmod(0o600)
         self.enterContext(patch.dict(os.environ, {"GOOGLE_APPLICATION_CREDENTIALS": str(filename),
             "GOOGLE_CLOUD_PROJECT": "synthetic-project", "PI_SWIVAL_ADC_SHA256": sha256(data).hexdigest()}))
-        with patch.object(google.auth, "default"):
+        with patch.object(google.auth, "default"), \
+             patch.object(VertexBase, "refresh_auth", VertexBase.refresh_auth):
             bridge.install_native_google_adc()
             filename.write_text(json.dumps({**admitted, "refresh_token": "synthetic-replacement"}))
             credentials, project = google.auth.default(scopes=["synthetic-scope"])
@@ -659,15 +661,28 @@ class NativeEntryTests(unittest.TestCase):
             for requested in (None, 8192):
                 with self.assertRaisesRegex(agent.AgentError, "Load the selected LM Studio model"):
                     agent.resolve_provider("lmstudio", "selected", None, None, requested, False)
-            response["models"].append({"type": "llm", "key": "selected",
-                                       "loaded_instances": [{"config": {"context_length": 8192}}]})
+            response["models"].append({"type": "llm", "key": "selected", "id": "catalog-id",
+                                       "loaded_instances": [
+                                           {"id": "custom-identifier", "config": {"context_length": 16384}},
+                                           {"id": "other-instance", "config": {"context_length": 8192}},
+                                       ]})
             self.assertEqual(agent.resolve_provider("lmstudio", "selected", None, None, None, False)[3], 8192)
             self.assertEqual(agent.resolve_provider("lmstudio", "selected", None, None, 8192, False)[3], 8192)
             with self.assertRaisesRegex(agent.AgentError, "Load the requested LM Studio context"):
                 agent.resolve_provider("lmstudio", "selected", None, None, 16384, False)
-            response["models"][1]["loaded_instances"][0]["config"] = {}
-            with self.assertRaisesRegex(agent.AgentError, "Load the selected LM Studio model"):
-                agent.resolve_provider("lmstudio", "selected", None, None, None, False)
+            for requested in (None, 16384):
+                resolved = agent.resolve_provider("lmstudio", "custom-identifier", None, None, requested, False)
+                self.assertEqual(resolved[:4], ("custom-identifier", "http://127.0.0.1:1234", None, 16384))
+            with self.assertRaisesRegex(agent.AgentError, "Load the requested LM Studio context"):
+                agent.resolve_provider("lmstudio", "custom-identifier", None, None, 32768, False)
+            instance = response["models"][1]["loaded_instances"][0]
+            instance["config"] = {}
+            for model in ("selected", "custom-identifier"):
+                with self.assertRaisesRegex(agent.AgentError, "Load the selected LM Studio model"):
+                    agent.resolve_provider("lmstudio", model, None, None, None, False)
+            # A default instance can have the same identifier as its catalog entry.
+            instance.update({"id": "selected", "config": {"context_length": 16384}})
+            self.assertEqual(agent.resolve_provider("lmstudio", "selected", None, None, None, False)[3], 16384)
             transport.open.assert_called_with("http://127.0.0.1:1234/api/v1/models", timeout=10)
             configure.assert_not_called()
 

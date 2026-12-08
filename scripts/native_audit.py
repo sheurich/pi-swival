@@ -414,20 +414,25 @@ def _lmstudio_loaded_context(base_url, selected):
     entries = data.get("data") or data.get("models")
     if not isinstance(entries, list):
         return None
-    contexts = []
+    by_catalog, by_instance = [], []
     for entry in entries:
-        if (not isinstance(entry, dict) or entry.get("type") != "llm"
-                or entry.get("id", entry.get("key")) != selected):
+        if not isinstance(entry, dict) or entry.get("type") != "llm":
             continue
         instances = entry.get("loaded_instances")
-        if not isinstance(instances, list):
-            return None
-        for instance in instances:
-            config = instance.get("config") if isinstance(instance, dict) else None
-            size = config.get("context_length") if isinstance(config, dict) else None
-            if type(size) is not int or size < 1:
+        if selected in (entry.get("key"), entry.get("id")):
+            if not isinstance(instances, list):
                 return None
-            contexts.append(size)
+            by_catalog.extend(instances)
+        if isinstance(instances, list):
+            by_instance.extend(instance for instance in instances
+                               if isinstance(instance, dict) and instance.get("id") == selected)
+    contexts = []
+    for instance in by_instance or by_catalog:
+        config = instance.get("config") if isinstance(instance, dict) else None
+        size = config.get("context_length") if isinstance(config, dict) else None
+        if type(size) is not int or size < 1:
+            return None
+        contexts.append(size)
     return min(contexts, default=None)
 
 
@@ -480,9 +485,13 @@ def install_native_route_guards():
 
 
 def install_native_google_adc():
-    """Give Google Auth the admitted ADC bytes without reopening the operator file."""
+    """Bind admitted ADC bytes and keep rejected refreshes terminal."""
     import google.auth
-    from google.oauth2 import credentials as user_credentials, service_account
+    from google.auth.exceptions import RefreshError
+    from google.oauth2 import credentials as user_credentials
+    from google.oauth2 import service_account
+    from litellm import AuthenticationError
+    from litellm.llms.vertex_ai.vertex_llm_base import VertexBase
 
     expected = os.environ.pop("PI_SWIVAL_ADC_SHA256", "")
     project = os.environ.get("GOOGLE_CLOUD_PROJECT")
@@ -516,7 +525,21 @@ def install_native_google_adc():
             raise NativeAuditError("GEAP_ADC_INVALID") from None
         return credentials, project
 
+    refresh = VertexBase.refresh_auth
+
+    @functools.wraps(refresh)
+    def refresh_adc(vertex, credentials):
+        try:
+            return refresh(vertex, credentials)
+        except RefreshError as exc:
+            if exc.retryable:
+                raise
+            # LiteLLM otherwise maps a rejected ADC refresh to a retryable connection error.
+            raise AuthenticationError(f"Google ADC refresh rejected: {exc}",
+                                      llm_provider="vertex_ai", model="") from None
+
     google.auth.default = bound_default
+    VertexBase.refresh_auth = refresh_adc
 
 
 def launch(cli, cli_args):

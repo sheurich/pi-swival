@@ -18,6 +18,8 @@ afterEach(async () => {
 	for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
 });
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+// Cold Python/LiteLLM imports compete with other Vitest workers in CI.
+const realProviderTimeoutMs = 20_000;
 
 function fixture(mode = "complete", diagnosticReplay = "") {
 	const root = nativeScratch("native-cli-"); roots.push(root);
@@ -51,7 +53,12 @@ report = {'version':1,'task':args[-1],'provider':manifest['route']['provider'],'
  'sandbox':{'mode':'builtin'},'network':'provider-only',
  'result':{'outcome':'success','exit_code':0,'answer':'synthetic source-only audit'}}
 if ${JSON.stringify(mode)} == 'auth-error': report['result'] = {'outcome':'error','exit_code':1,'error_message':'synthetic auth error'}
+if ${JSON.stringify(mode)} == 'adc-error':
+ adc_path = os.environ['GOOGLE_APPLICATION_CREDENTIALS']
+ key = json.loads(Path(adc_path).read_text())['private_key']
+ report['result'] = {'outcome':'error','exit_code':1,'error_message':f'ADC {adc_path} denied: {key} {json.dumps(key)}'}
 (snapshot / 'native-cli-report.json').write_text(json.dumps(report))
+if ${JSON.stringify(mode)} == 'adc-error': sys.exit(1)
 print('synthetic CLI diagnostics', flush=True)
 if ${JSON.stringify(diagnosticReplay)}:
  output = ${JSON.stringify(diagnosticReplay)}
@@ -107,7 +114,7 @@ if ${JSON.stringify(mode)} in ('timeout','wait'):
 	const start = async (overrides = {}, signal?: AbortSignal) => {
 		const { validateNativeAuditParams } = await import("../extensions/native-audit.js");
 		const input = { ...params, ...overrides };
-		const run = await prepareNativeAudit(source, input, validateNativeAuditParams(input), runtime, artifactDir, "synthetic-native", 10_000, signal);
+		const run = await prepareNativeAudit(source, input, validateNativeAuditParams(input), runtime, artifactDir, "synthetic-native", realProviderTimeoutMs, signal);
 		runs.push(run); return run;
 	};
 	return { root, source, runtime, params, artifactDir, start };
@@ -257,6 +264,65 @@ describe("synchronous native CLI lifecycle", () => {
 		const { inspectNativeAudit } = await import("../extensions/native-audit.js");
 		expect((await inspectNativeAudit(f.artifactDir, term.exitCode)).status).toBe("completed");
 	}, 20_000);
+	it.each(["anthropic", "geap"])("stops on a rejected %s credential without retry, fallback or retained secrets", async (provider) => {
+		const f = fixture();
+		const fixturePath = path.join(import.meta.dirname, "fixtures/native_credential_error.py");
+		fs.writeFileSync(f.runtime.cli, `#!${f.runtime.python}\n${fs.readFileSync(fixturePath, "utf8")}`);
+		const { HOME: home, XDG_CONFIG_HOME: config } = f.runtime.environment;
+		const settings = path.join(config, "swival");
+		fs.mkdirSync(settings);
+		fs.writeFileSync(path.join(settings, "config.toml"), "max_context_tokens=32768\n" +
+			(provider === "geap" ? 'project="synthetic-project"\nlocation="global"\n' : ""));
+		const adc = path.join(home, "synthetic-user-adc.json");
+		const credentials = { type: "authorized_user", client_id: "fixture-client", client_secret: "fixture-client-secret",
+			refresh_token: "fixture-expired-refresh", token: "fixture-expired-access", expiry: "2000-01-01T00:00:00Z" };
+		const apiKey = "fixture-invalid-anthropic-key";
+		if (provider === "geap") {
+			fs.writeFileSync(adc, JSON.stringify(credentials), { mode: 0o600 });
+			f.runtime.environment.GOOGLE_APPLICATION_CREDENTIALS = adc;
+		} else f.runtime.environment.ANTHROPIC_API_KEY = apiKey;
+		const model = provider === "geap" ? "gemini-2.5-flash" : "claude-offline";
+		const run = await f.start({ providerOverride: provider, modelOverride: model, timeoutMs: realProviderTimeoutMs });
+		const term = await run.completion;
+		expect(term).toMatchObject({ exitCode: 1, shutdown: "verified" });
+		expect(term.stopped).toBeUndefined();
+		expect(fs.readFileSync(path.join(f.artifactDir, "credential-attempts.log"), "utf8").trim().split("\n"))
+			.toEqual(provider === "geap" ? [`model vertex_ai/${model}`, "adc POST https://oauth2.googleapis.com/token"]
+				: [`model anthropic/${model}`, "api POST api.anthropic.com/v1/messages"]);
+		const report = JSON.parse(fs.readFileSync(path.join(f.artifactDir, "evidence/native-cli-report.json"), "utf8"));
+		expect(report).toMatchObject({ provider, model, result: { outcome: "error", exit_code: 1 } });
+		expect(report.result.answer).toContain(provider === "geap" ? "invalid_grant" : "authentication_error");
+		if (provider === "geap") expect(report.result.answer).toContain("expired [REDACTED] [REDACTED]");
+		const { inspectNativeAudit } = await import("../extensions/native-audit.js");
+		const result = await inspectNativeAudit(f.artifactDir, term.exitCode);
+		expect(result.status).toBe("failed");
+		const retained = retainedArtifactTexts(f.artifactDir, [JSON.stringify(result)]).join("\n");
+		for (const secret of [apiKey, adc, credentials.client_secret, credentials.refresh_token, credentials.token]) {
+			expect(retained).not.toContain(secret);
+		}
+		expect(fs.existsSync(path.join(f.artifactDir, "snapshot"))).toBe(false);
+	}, 45_000);
+	it("redacts raw and JSON-escaped service account private keys in retained error evidence", async () => {
+		const f = fixture("adc-error");
+		const { HOME: home, XDG_CONFIG_HOME: config } = f.runtime.environment;
+		const settings = path.join(config, "swival");
+		fs.mkdirSync(settings);
+		fs.writeFileSync(path.join(settings, "config.toml"), 'project="synthetic-project"\nlocation="global"\n');
+		const adc = path.join(home, "synthetic-service-adc.json");
+		const privateKey = "-----BEGIN PRIVATE KEY-----\nsynthetic-key-only-é\n-----END PRIVATE KEY-----\n";
+		fs.writeFileSync(adc, JSON.stringify({ type: "service_account", token_uri: "https://oauth2.googleapis.com/token",
+			private_key: privateKey }), { mode: 0o600 });
+		f.runtime.environment.GOOGLE_APPLICATION_CREDENTIALS = adc;
+		const run = await f.start({ providerOverride: "geap", modelOverride: "gemini-offline", timeoutMs: realProviderTimeoutMs });
+		const term = await run.completion;
+		expect(term).toMatchObject({ exitCode: 1, shutdown: "verified" });
+		expect(term.stopped).toBeUndefined();
+		const retained = retainedArtifactTexts(f.artifactDir).join("\n");
+		expect(retained).not.toContain(adc);
+		expect(retained).not.toContain("synthetic-key-only");
+		const report = JSON.parse(fs.readFileSync(path.join(f.artifactDir, "evidence/native-cli-report.json"), "utf8"));
+		expect(report.result.error_message).toBe("ADC [REDACTED] denied: [REDACTED] \"[REDACTED]\"");
+	}, 45_000);
 	it("rejects an endpoint in the Hugging Face model field before launch", async () => {
 		const f = fixture();
 		f.runtime.environment.HF_TOKEN = "synthetic-hf";
@@ -309,9 +375,10 @@ describe("synchronous native CLI lifecycle", () => {
 			expect(fs.existsSync(f.artifactDir)).toBe(false);
 			return;
 		}
-		const run = await f.start(selected);
+		const run = await f.start({ ...selected, timeoutMs: realProviderTimeoutMs });
 		const term = await run.completion;
 		expect(term).toMatchObject({ exitCode: 0, shutdown: "verified" });
+		expect(term.stopped).toBeUndefined();
 		const launch = JSON.parse(fs.readFileSync(path.join(f.artifactDir, "launch.json"), "utf8"));
 		expect(launch.args).toEqual(expect.arrayContaining(["--provider", "geap", "--gcp-project", "synthetic-project", "--location", "global"]));
 		expect(launch.env).toMatchObject({ GOOGLE_APPLICATION_CREDENTIALS: fs.realpathSync(adc),
@@ -321,7 +388,7 @@ describe("synchronous native CLI lifecycle", () => {
 		expect(launch.env.PI_SWIVAL_ADC_SHA256).toBeUndefined();
 		const retained = retainedArtifactTexts(f.artifactDir).join("\n");
 		for (const secret of [adc, contents.client_secret, contents.refresh_token]) expect(retained).not.toContain(secret);
-	}, 20_000);
+	}, 45_000);
 
 	it("rejects changed selected route on the second preflight before worker launch", async () => {
 		const f = fixture(); const filename = path.join(f.runtime.environment.XDG_CONFIG_HOME, "swival/config.toml");
@@ -479,7 +546,9 @@ describe("synchronous native CLI lifecycle", () => {
 		expect((await inspectNativeAudit(f.artifactDir, term.exitCode)).status).toBe("completed");
 	}, 20_000);
 	it.each(["login-absent", "login-expired"])("cancels actual upstream %s challenges without leaking the challenge", async (mode) => {
-		const f = fixture(mode); const run = await f.start(); const term = await run.completion;
+		const f = fixture(mode);
+		const run = await f.start({ timeoutMs: realProviderTimeoutMs });
+		const term = await run.completion;
 		expect(term).toMatchObject({ exitCode: 1, shutdown: "verified" });
 		expect(term.stopped).toBe("Native ChatGPT login is required. Authenticate with upstream Swival outside Pi, then rerun the audit.");
 		const { inspectNativeAudit } = await import("../extensions/native-audit.js");
@@ -490,7 +559,7 @@ describe("synchronous native CLI lifecycle", () => {
 			fs.readFileSync(path.join(f.artifactDir, "evidence/native-cli-report.json"), "utf8")]) {
 			for (const secret of ["synthetic-device-code-never-export", "synthetic-invalid-refresh", "https://auth.openai.com"]) expect(text).not.toContain(secret);
 		}
-	}, 20_000);
+	}, 45_000);
 	it("does not retain standard login diagnostic contents in adapter evidence", async () => {
 		const f = fixture("login-diagnostic"); const run = await f.start(); await run.completion;
 		expect(fs.readFileSync(path.join(f.artifactDir, "diagnostics.json"), "utf8")).not.toContain("synthetic-device-code-never-export");
