@@ -8,6 +8,7 @@ stubbed here; nativeIntegration.test.ts separately exercises the real bootstrap.
 import base64
 import contextlib
 from copy import deepcopy
+from hashlib import sha256
 import importlib.util
 import inspect
 import io
@@ -23,7 +24,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import warnings
 
 sys.dont_write_bytecode = True
@@ -95,6 +96,30 @@ class NativeEntryTests(unittest.TestCase):
 
     def request(self):
         return {"source": str(self.repo), "routing": dict(self.routing)}
+
+    def test_geap_adc_uses_only_the_admitted_bytes(self):
+        import google.auth
+        from litellm.llms.vertex_ai.vertex_llm_base import VertexBase
+
+        filename = self.root / "adc.json"
+        admitted = {"type": "authorized_user", "client_id": "synthetic-client",
+                    "client_secret": "synthetic-secret", "refresh_token": "synthetic-admitted"}
+        data = json.dumps(admitted).encode()
+        filename.write_bytes(data)
+        filename.chmod(0o600)
+        self.enterContext(patch.dict(os.environ, {"GOOGLE_APPLICATION_CREDENTIALS": str(filename),
+            "GOOGLE_CLOUD_PROJECT": "synthetic-project", "PI_SWIVAL_ADC_SHA256": sha256(data).hexdigest()}))
+        with patch.object(google.auth, "default"), \
+             patch.object(VertexBase, "refresh_auth", VertexBase.refresh_auth):
+            bridge.install_native_google_adc()
+            filename.write_text(json.dumps({**admitted, "refresh_token": "synthetic-replacement"}))
+            credentials, project = google.auth.default(scopes=["synthetic-scope"])
+            self.assertEqual(credentials.refresh_token, "synthetic-admitted")
+            self.assertEqual(project, "synthetic-project")
+            self.assertNotIn("PI_SWIVAL_ADC_SHA256", os.environ)
+        os.environ["PI_SWIVAL_ADC_SHA256"] = sha256(data).hexdigest()
+        with self.assertRaisesRegex(bridge.NativeAuditError, "GEAP_ADC_CHANGED"):
+            bridge.install_native_google_adc()
 
     def cli(self, diagnostic_path=None, all_files=True):
         """Real CLI parsing and native phases; synthetic bootstrap/transport only."""
@@ -262,27 +287,95 @@ class NativeEntryTests(unittest.TestCase):
             self.assertEqual(selected["reasoningEffort"], "xhigh")
         self.assertFalse(agent._MODEL_AUTOFIX)
 
-    def test_refuses_former_native_routes_before_provider_or_credential_checks(self):
-        configs = {
-            "openrouter": ('', {"OPENROUTER_API_KEY": "synthetic-openrouter"}),
-            "anthropic": ('', {"ANTHROPIC_API_KEY": "synthetic-anthropic"}),
-            "bedrock": ('base_url="us-east-2"\n', {"AWS_ACCESS_KEY_ID": "synthetic-access",
-                "AWS_SECRET_ACCESS_KEY": "synthetic-secret", "AWS_SESSION_TOKEN": "synthetic-session"}),
-            "geap": ('project="synthetic-project"\nlocation="global"\n',
-                {"GOOGLE_OAUTH_ACCESS_TOKEN": "synthetic-google"}),
-            "vertexai": ('project="synthetic-project"\nlocation="global"\n',
-                {"GOOGLE_OAUTH_ACCESS_TOKEN": "synthetic-google"}),
-        }
-        for provider, (config, credentials) in configs.items():
-            self.write_config(f'provider="{provider}"\nmodel="concrete"\n' + config)
-            for environment in ({}, credentials):
-                with self.subTest(provider=provider, has_credential=bool(environment)), \
-                     patch.dict(os.environ, environment), \
-                     patch.object(agent, "resolve_provider", side_effect=FORBIDDEN), \
-                     patch.object(authenticator, "Authenticator", side_effect=FORBIDDEN), \
-                     patch.object(bridge, "install_native_route_guards", side_effect=FORBIDDEN):
+    def test_native_admits_pinned_parser_providers_without_resolving_auth(self):
+        providers = next(action.choices for action in agent.build_parser()._actions
+                         if "--provider" in action.option_strings)
+        self.assertEqual(len(providers), 13)
+        for provider in providers:
+            model = {"anthropic": "anthropic/claude-offline", "huggingface": "fixture/model"}.get(
+                provider, "concrete")
+            extra = {
+                "bedrock": 'base_url="us-east-2"\n',
+                "generic": 'base_url="https://offline.invalid/v1"\n',
+                "geap": 'project="synthetic-project"\nlocation="global"\n',
+                "vertexai": 'project="synthetic-project"\nlocation="global"\n',
+            }
+            self.write_config(f'provider="{provider}"\nmodel="{model}"\n' + extra.get(provider, ""))
+            with self.subTest(provider=provider), \
+                 patch.object(agent, "resolve_provider", side_effect=FORBIDDEN), \
+                 patch.object(authenticator, "Authenticator", side_effect=FORBIDDEN):
+                request = {**self.request(), "routing": {}}
+                if provider == "command":
                     with self.assertRaisesRegex(bridge.NativeAuditError, "PROVIDER_UNSUPPORTED"):
-                        bridge.resolve_native_config({**self.request(), "routing": {}})
+                        bridge.resolve_native_config(request)
+                    continue
+                route = bridge.resolve_native_config(request)
+                canonical = "geap" if provider == "vertexai" else provider
+                self.assertEqual(route["provider"], canonical)
+                self.assertEqual(route["reportIdentity"], {"provider": canonical,
+                    "model": model.removeprefix("anthropic/") if canonical == "anthropic" else model})
+
+    def test_huggingface_requires_a_repository_model_id(self):
+        for model, allowed in (("fixture/model", True),
+                               ("huggingface/novita/fixture/model", True),
+                               ("fixture/model:preferred", True),
+                               ("https://fixture.invalid/model", False),
+                               ("huggingface/https://fixture.invalid/model", False)):
+            with self.subTest(model=model):
+                self.routing = {"provider": "huggingface", "model": model}
+                if allowed:
+                    self.assertEqual(bridge.resolve_native_config(self.request())["model"], model)
+                else:
+                    with self.assertRaisesRegex(bridge.NativeAuditError, "CONFIG_INVALID"):
+                        bridge.resolve_native_config(self.request())
+
+    def test_bedrock_honors_the_operator_default_region(self):
+        from litellm.llms.bedrock.base_aws_llm import BaseAWSLLM
+
+        self.routing = {"provider": "bedrock", "model": "anthropic.claude-offline"}
+        with patch.dict(os.environ, {"AWS_DEFAULT_REGION": "eu-central-1",
+                                     "AWS_CONFIG_FILE": "/dev/null"}):
+            region = BaseAWSLLM().get_aws_region_name({}, self.routing["model"])
+            self.assertEqual(region, "eu-central-1")
+            self.assertIsNone(bridge.resolve_native_config(self.request())["endpoint"])
+        with patch.dict(os.environ, {"AWS_DEFAULT_REGION": "https://fixture.invalid"}):
+            with self.assertRaisesRegex(bridge.NativeAuditError, "ENDPOINT_REQUIREMENT_UNSUPPORTED"):
+                bridge.resolve_native_config(self.request())
+
+    def test_anthropic_admits_the_upstream_normalized_official_endpoint(self):
+        from swival.model_catalog import ANTHROPIC_API_BASE
+
+        for suffix in ("", "/", "/v1", "/v1/"):
+            self.write_config(f'base_url="{ANTHROPIC_API_BASE}{suffix}"\n')
+            self.routing = {"provider": "anthropic", "model": "claude-offline"}
+            self.assertEqual(bridge.resolve_native_config(self.request())["endpoint"], ANTHROPIC_API_BASE)
+
+    def test_versioned_geap_id_survives_the_real_offline_cli(self):
+        model = "claude-sonnet-5-5@default"
+        calls = []
+        self.routing = {"provider": "geap", "model": model, "gcp_project": "synthetic-project",
+                        "location": "global", "max_context_tokens": 128000}
+        self.write_config('project="synthetic-project"\nlocation="global"\n')
+        route = bridge.resolve_native_config({"source": str(self.repo),
+            "routing": {"provider": "geap", "model": model}})
+
+        def completion(_api, model_id, _messages, *_args, **_kwargs):
+            calls.append(model_id)
+            text = audit._PHASE1_WORKED_EXAMPLE if len(calls) == 1 else "@@ none @@"
+            return {"role": "assistant", "content": text}, "stop", False, 0, None
+
+        with patch.object(agent, "call_llm", side_effect=completion), \
+             patch("swival.sandbox_nono.check_wrapper_available"), \
+             patch("swival.sandbox_nono.build_block_net_wrapper", return_value=["offline-nono"]):
+            self.cli()
+        report = json.loads((self.repo / "native-cli-report.json").read_text())
+        self.assertEqual(route["reportIdentity"], {"provider": report["provider"], "model": report["model"]})
+        self.assertEqual(set(calls), {model})
+
+    def test_repo_endpoint_cannot_override_operator_route(self):
+        (self.repo / "swival.toml").write_text('base_url="https://repo.invalid/v1"\n')
+        with self.assertRaisesRegex(bridge.NativeAuditError, "PROJECT_ROUTING_UNSUPPORTED"):
+            bridge.resolve_native_config(self.request())
 
     def test_chatgpt_refuses_custom_endpoints_and_configured_keys(self):
         self.routing = {}
@@ -519,18 +612,79 @@ class NativeEntryTests(unittest.TestCase):
             self.assertEqual(request, requests[0])
         self.assertFalse(agent._MODEL_AUTOFIX)
 
-    def test_dynamic_singleton_is_rejected_before_any_dispatch(self):
+    def test_generic_not_found_cannot_list_or_switch_to_singleton(self):
         self.write_config('provider="generic"\nmodel="selected"\n'
             'base_url="http://127.0.0.1:8444/v1"\nmax_context_tokens=128000\n')
-        with patch.object(agent, "_list_server_models", return_value=["replacement"]) as listing, \
-             patch.object(agent, "resolve_provider", side_effect=FORBIDDEN) as resolver, \
-             patch.object(litellm, "completion", side_effect=FORBIDDEN) as completion:
-            with self.assertRaisesRegex(bridge.NativeAuditError,
-                    "PROVIDER_UNSUPPORTED"):
-                bridge.resolve_native_config({"source": str(self.repo)})
+        failure = litellm.NotFoundError("synthetic missing model", llm_provider="openai", model="selected")
+        with patch.object(agent, "_list_server_models", side_effect=FORBIDDEN) as listing, \
+             patch.object(agent, "configure_context"), \
+             patch.object(litellm, "completion", side_effect=failure) as completion:
+            route = bridge.resolve_native_config({"source": str(self.repo)})
+            with self.assertRaises(agent.AgentError):
+                agent.call_llm(route["endpoint"], route["model"], [{"role": "user", "content": "synthetic"}],
+                    100, None, None, None, None, False, provider="generic", max_retries=1)
         listing.assert_not_called()
-        resolver.assert_not_called()
-        completion.assert_not_called()
+        completion.assert_called_once()
+        self.assertEqual(completion.call_args.kwargs["model"], "openai/selected")
+        self.assertFalse(agent._MODEL_AUTOFIX)
+
+    def test_google_cli_reports_google_and_uses_upstream_generic_transport(self):
+        self.routing = {"provider": "google", "model": "gemini-offline"}
+        calls = []
+
+        def completion(api, model, _messages, *_args, **kwargs):
+            content = audit._PHASE1_WORKED_EXAMPLE if not calls else "@@ none @@"
+            calls.append((api, model, kwargs["provider"], kwargs["api_key"]))
+            return {"role": "assistant", "content": content}, "stop", False, 0, None
+
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "synthetic-google"}), \
+             patch.object(agent, "call_llm", side_effect=completion), \
+             patch("swival.sandbox_nono.check_wrapper_available"), \
+             patch("swival.sandbox_nono.build_block_net_wrapper", return_value=["offline-nono"]):
+            self.cli()
+        report = json.loads((self.repo / "native-cli-report.json").read_text())
+        self.assertEqual(bridge.resolve_native_config(self.request())["reportIdentity"],
+                         {"provider": report["provider"], "model": report["model"]})
+        self.assertEqual(set(calls), {("https://generativelanguage.googleapis.com/v1beta/openai",
+                                       "gemini-offline", "generic", "synthetic-google")})
+
+    def test_lmstudio_context_guard_refuses_model_reload(self):
+        response = {"models": [{"type": "llm", "key": "different",
+                                "loaded_instances": [{"config": {"context_length": 16384}}]}]}
+        transport = Mock()
+        transport.open.side_effect = lambda *_args, **_kwargs: io.BytesIO(json.dumps(response).encode())
+        with patch.object(agent, "configure_context", side_effect=FORBIDDEN) as configure, \
+             patch.object(agent, "resolve_provider", agent.resolve_provider), \
+             patch.object(agent, "discover_model", agent.discover_model), \
+             patch.object(bridge.urlrequest, "build_opener", return_value=transport):
+            bridge.install_native_route_guards()
+            for requested in (None, 8192):
+                with self.assertRaisesRegex(agent.AgentError, "Load the selected LM Studio model"):
+                    agent.resolve_provider("lmstudio", "selected", None, None, requested, False)
+            response["models"].append({"type": "llm", "key": "selected", "id": "catalog-id",
+                                       "loaded_instances": [
+                                           {"id": "custom-identifier", "config": {"context_length": 16384}},
+                                           {"id": "other-instance", "config": {"context_length": 8192}},
+                                       ]})
+            self.assertEqual(agent.resolve_provider("lmstudio", "selected", None, None, None, False)[3], 8192)
+            self.assertEqual(agent.resolve_provider("lmstudio", "selected", None, None, 8192, False)[3], 8192)
+            with self.assertRaisesRegex(agent.AgentError, "Load the requested LM Studio context"):
+                agent.resolve_provider("lmstudio", "selected", None, None, 16384, False)
+            for requested in (None, 16384):
+                resolved = agent.resolve_provider("lmstudio", "custom-identifier", None, None, requested, False)
+                self.assertEqual(resolved[:4], ("custom-identifier", "http://127.0.0.1:1234", None, 16384))
+            with self.assertRaisesRegex(agent.AgentError, "Load the requested LM Studio context"):
+                agent.resolve_provider("lmstudio", "custom-identifier", None, None, 32768, False)
+            instance = response["models"][1]["loaded_instances"][0]
+            instance["config"] = {}
+            for model in ("selected", "custom-identifier"):
+                with self.assertRaisesRegex(agent.AgentError, "Load the selected LM Studio model"):
+                    agent.resolve_provider("lmstudio", model, None, None, None, False)
+            # A default instance can have the same identifier as its catalog entry.
+            instance.update({"id": "selected", "config": {"context_length": 16384}})
+            self.assertEqual(agent.resolve_provider("lmstudio", "selected", None, None, None, False)[3], 16384)
+            transport.open.assert_called_with("http://127.0.0.1:1234/api/v1/models", timeout=10)
+            configure.assert_not_called()
 
     def auth_fixture(self, responses):
         token_dir = self.root / "synthetic-auth"
@@ -1012,12 +1166,11 @@ class NativeEntryTests(unittest.TestCase):
             capture_output=True, timeout=30)
         self.assertEqual(silent_proc.returncode, 0, silent_proc.stderr.decode())
         broken_target_startup = (
-            "import site, sys\n"
+            "import runpy, site\n"
             "site.main()\n"
             "from swival import agent\n"
             "agent._list_server_models = None\n"
-            f"sys.path.insert(0, {shim_dir!r})\n"
-            "import sitecustomize\n"
+            f"runpy.run_path({str(Path(shim_dir) / 'sitecustomize.py')!r})\n"
         )
         required_proc = subprocess.run([sys.executable, "-S", "-B", "-c", broken_target_startup],
             env={**{k: v for k, v in os.environ.items() if k != "PYTHONPATH"}, "PI_SWIVAL_SHIM_REQUIRED": "1"},

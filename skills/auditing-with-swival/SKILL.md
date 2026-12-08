@@ -10,7 +10,7 @@ Run one structured Swival `/audit` pass on a fresh committed snapshot from Pi at
 ## Preconditions
 
 - Start Pi at the target Git repository root (`cwd` overrides are rejected; open a session in another checkout to audit it).
-- Compatibility manifest: Swival `1.9.8`, LiteLLM `1.111.1`, Python `>=3.13`, and `nono` with the Swival profile for `provider-only` setup.
+- Follow the [native audit setup](../swival/references/setup.md#native-audit-prerequisites) before starting Pi.
 - Confirm operator scope and provider routing before sending repository code to an external model.
 
 ## Dispatch
@@ -27,15 +27,21 @@ Or select an existing operator-configured profile (`security-specialist` is an i
 {"audit":{"all":true},"profileOverride":"security-specialist"}
 ```
 
-A missing or invalid selected profile stops before launch, and any terminal route failure stops with no fallback to another model, provider, or profile. Swival may retry transient or policy errors on the same route, but `pi-swival` never substitutes another model, provider, or profile on failure. Terminal errors and incomplete phases fail closed and never attest audit completion.
+A missing or invalid selected profile stops before launch. Swival may retry transient or policy errors, but `pi-swival` does not substitute another model, provider, or profile on failure. Terminal errors or incomplete phases prevent `pi-swival` from reporting a completed audit.
 
 Audit bounds: `paths` accepts up to 64 relative path/glob tokens without traversal or shell syntax; `workers` is `1..8`; `patchMaxTurns` is `1..100`; timeout defaults to 15 minutes (30-minute default ceiling). Native async is unsupported. Sessions using `registerNativeAuditTool` (`swival-native-audit`) accept only `audit` plus bounded model/sampling/timeout fields (`encryptSecretsOverride` accepts only `false`, admitting global `encrypt_secrets = true` while keeping the snapshot config inert).
 
-## ChatGPT route
+## Provider routes
 
-Native audits require the `chatgpt` provider and a concrete model. A default, active profile, explicit profile, or provider override that selects another provider stops before credential acquisition or provider launch. This restriction does not change ordinary Swival delegation.
+Select a concrete model in operator Swival config or with a supported override. Native audit supports the 12 non-command provider names in the pinned CLI and rejects `command`. Project config cannot select the provider, model, or endpoint. Native audit accepts no API keys in Swival config and does not forward proxy settings or credentials for other providers.
 
-Sign in with Swival outside Pi before auditing. The dedicated ChatGPT auth directory must be inside `HOME` and outside the model's tool roots. Leave `base_url` unset or use `https://chatgpt.com/backend-api/codex`. Native audits reject custom endpoints and keys in Swival config.
+| Provider | Native route and credentials |
+| --- | --- |
+| `chatgpt` | Sign in with Swival outside Pi. Keep its dedicated auth store inside `HOME` and outside the model's tool roots. Use the official endpoint. |
+| `anthropic`, `openrouter`, `huggingface`, `google` | Use the upstream provider endpoints and, respectively, `ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY`, `HF_TOKEN`, or `GEMINI_API_KEY`. For Hugging Face, use a repository model ID, not an endpoint. |
+| `bedrock` | Set `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, plus `AWS_SESSION_TOKEN` for temporary credentials. Use a region, not a custom URL. AWS profile and ambient credential discovery are disabled. |
+| `geap`, `vertexai` | Set the project and location. Set `GOOGLE_APPLICATION_CREDENTIALS` to a private Google user or service account file outside the source, Git, and artifact roots. Credential sources that use another file, URL, or executable are unsupported. |
+| `lmstudio`, `llamacpp`, `applefm`, `generic` | Use the upstream local defaults or an operator endpoint with HTTPS or loopback HTTP. `generic` requires an endpoint and uses `OPENAI_API_KEY` if set. For LM Studio, load the selected model and context first. Native audit checks the selected model's loaded context and never reloads it. The Apple `pcc` model can send data off the device. |
 
 Preflight rejects unpropagated or unsafe controls (`POLICY_NOT_PROPAGATED` for required encryption, request filters, `extra_body`, disabled prompt caching, or strict-read isolation; `PROFILE_UNAVAILABLE`, `ROUTE_INCOMPLETE`, `CREDENTIAL_INTERFACE_UNSUPPORTED`, `CONFIG_INVALID`, `RUNTIME_UNSUPPORTED`). Stop rather than disabling required controls.
 
@@ -44,6 +50,8 @@ Preflight rejects unpropagated or unsafe controls (`POLICY_NOT_PROPAGATED` for r
 `pi-swival` imports only committed `HEAD^{tree}` objects into a fresh temporary Git repository outside the caller's checkout, linked worktrees, and `.git` directories (staged, unstaged, and untracked files are excluded; Git hooks, filters, and ambient `GIT_*` are disabled; working-copy `swival.toml` is neutralized). Snapshot and evidence limits are `4096` entries, `8 MiB` per file, and `64 MiB` total.
 
 Swival runs directly with `--sandbox builtin --files some --commands none --network provider-only --oneshot-commands` and no external tools. The model can use file tools on the snapshot but cannot run project commands, builds, tests, Python, or PoCs. These restrictions apply to model tools. No outer OS sandbox confines Swival. `provider-only` does not confine the provider client's network access.
+
+Swival and its provider SDKs handle provider redirects. The initial endpoint check does not restrict those redirects or confine network access. `pi-swival` does not follow redirects in its own LM Studio catalog probe.
 
 ## Lifetime and evidence
 

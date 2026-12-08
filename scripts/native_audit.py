@@ -8,7 +8,9 @@ CLI in this interpreter with the Phase 4.5 adjudication evidence hook installed.
 # pylint: disable=import-outside-toplevel
 import argparse
 import contextlib
+from contextvars import ContextVar
 import functools
+from hashlib import sha256
 import importlib.abc
 import importlib.metadata
 import io
@@ -18,9 +20,12 @@ import os
 from pathlib import Path
 import re
 import runpy
+import stat
 import sys
 import threading
 import tomllib
+from urllib.parse import urlsplit
+from urllib import request as urlrequest
 
 os.environ["LITELLM_MODE"] = "PRODUCTION"  # Public upstream dotenv opt-out, before imports.
 
@@ -205,40 +210,94 @@ def resolve_native_config(request):
         raise
     except Exception as exc:
         raise NativeAuditError("CONFIG_INVALID") from exc
-    if args.provider != "chatgpt":
+    if args.provider == "command":
         raise NativeAuditError("PROVIDER_UNSUPPORTED")
     _requirements(effective)
-    return _admit_chatgpt_route(args, profile, routing)
+    return _admit_route(args, profile, routing)
 
 
-def _admit_chatgpt_route(args, profile, routing):
-    """Freeze the ChatGPT route without opening its auth store or constructing a provider."""
-    provider, model, endpoint = args.provider, args.model, args.base_url
-    if not _identifier(model):
+def _admit_route(args, profile, routing):
+    """Freeze public CLI inputs without loading credentials or resolving a provider."""
+    provider = "geap" if args.provider == "vertexai" else args.provider
+    model, endpoint = args.model, args.base_url
+    model_name, version_sep, version = model.partition("@")
+    if (not _identifier(model_name) or len(model) > 160 or
+            (version_sep and (provider != "geap" or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,31}", version)))):
         raise NativeAuditError("CONFIG_INVALID")
+    if provider == "huggingface":
+        # LiteLLM also accepts a custom endpoint in the model field. Admit router IDs only.
+        bare = model.removeprefix("huggingface/")
+        if not re.fullmatch(r"(?:[A-Za-z0-9_][A-Za-z0-9_.-]*/){1,2}[A-Za-z0-9_][A-Za-z0-9_.-]*"
+                            r"(?::[A-Za-z0-9_][A-Za-z0-9_.-]*)?", bare):
+            raise NativeAuditError("CONFIG_INVALID")
     if args.api_key is not None or getattr(args, "decision_api_key", None) is not None:
         raise NativeAuditError("CREDENTIAL_INTERFACE_UNSUPPORTED", "api_key")
-    if any(getattr(args, key, None) for key in ("aws_profile", "gcp_project", "location")):
+    if args.aws_profile is not None or (provider != "geap" and (args.gcp_project or args.location)):
         raise NativeAuditError("CREDENTIAL_INTERFACE_UNSUPPORTED")
-    if model.rsplit("/", 1)[-1].split(":", 1)[0] in {"auto", "random", "free"}:
+    if model_name.rsplit("/", 1)[-1].split(":", 1)[0] in {"auto", "random", "free"}:
         raise NativeAuditError("ROUTE_SELECTOR_UNSUPPORTED")
-    if endpoint not in (None, CHATGPT_ENDPOINT):
+    if endpoint is not None:
+        if provider == "anthropic":
+            from swival.model_catalog import anthropic_base
+            endpoint = anthropic_base(endpoint)
+        _check_provider_endpoint(provider, endpoint)
+    if provider == "bedrock":
+        regions = [endpoint] if endpoint is not None else [value for key in
+            ("AWS_REGION_NAME", "AWS_REGION", "AWS_DEFAULT_REGION") if (value := os.environ.get(key))]
+        if any(not re.fullmatch(r"[a-z]{2}(?:-[a-z]+){1,6}-[0-9]{1,3}", region)
+               for region in regions):
+            raise NativeAuditError("ENDPOINT_REQUIREMENT_UNSUPPORTED")
+    if provider == "generic" and not endpoint:
         raise NativeAuditError("ENDPOINT_REQUIREMENT_UNSUPPORTED")
+    cloud = {}
+    if provider == "geap":
+        project = args.gcp_project or os.environ.get("GOOGLE_CLOUD_PROJECT")
+        if (not project or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,127}", project)
+                or not args.location or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", args.location)
+                or "/" in model):
+            raise NativeAuditError("CONFIG_INVALID")
+        cloud = {"project": project, "location": args.location}
     options = {key: getattr(args, key) for key in OPTION_KEYS}
     if any(isinstance(value, (int, float)) and not math.isfinite(value)
            for value in options.values()):
         raise NativeAuditError("CONFIG_INVALID")
-    import litellm
     install_native_route_guards()
-    if len(set(litellm.models_by_provider.get(provider, []))) == 1:
-        raise NativeAuditError("MODEL_REPLACEMENT_UNCONTROLLABLE")
+    # The released CLI reports args.provider, not Google's generic transport adapter.
+    report_model = model.removeprefix("anthropic/") if provider == "anthropic" else model
     return {
         "version": 2, "runtime": RUNTIME_VERSIONS, "provider": provider, "model": model,
         "reasoningEffort": args.reasoning_effort, "options": options, "profile": profile,
-        "endpoint": endpoint, "reportIdentity": {"provider": provider, "model": model},
+        "endpoint": endpoint, "reportIdentity": {"provider": provider, "model": report_model},
         "selection": {"profileSource": "explicit" if "profile" in routing else
             "active" if profile else None, "explicitFields": sorted(routing)},
+        **cloud,
     }
+
+
+def _check_provider_endpoint(provider, endpoint):
+    from swival.model_catalog import ANTHROPIC_API_BASE, OPENROUTER_API_BASE
+
+    if provider == "bedrock":  # Validate the region alongside the environment selectors.
+        return
+    official = {"chatgpt": CHATGPT_ENDPOINT, "anthropic": ANTHROPIC_API_BASE,
+                "openrouter": OPENROUTER_API_BASE,
+                "google": "https://generativelanguage.googleapis.com/v1beta/openai"}
+    if provider in official:
+        if endpoint != official[provider]:
+            raise NativeAuditError("ENDPOINT_REQUIREMENT_UNSUPPORTED")
+        return
+    if provider not in {"lmstudio", "llamacpp", "applefm", "generic"}:
+        raise NativeAuditError("ENDPOINT_REQUIREMENT_UNSUPPORTED")
+    if (len(endpoint) > 512 or re.search(r"[A-Za-z0-9]{40,}", endpoint)
+            or not re.fullmatch(r"https?://[A-Za-z0-9.:[\]-]+(?:/[A-Za-z0-9_./-]*)?", endpoint)):
+        raise NativeAuditError("ENDPOINT_REQUIREMENT_UNSUPPORTED")
+    try:
+        url = urlsplit(endpoint)
+        if not url.hostname or url.port == 0 or (
+                url.scheme == "http" and url.hostname not in {"localhost", "127.0.0.1", "::1"}):
+            raise ValueError()
+    except ValueError as exc:
+        raise NativeAuditError("ENDPOINT_REQUIREMENT_UNSUPPORTED") from exc
 
 
 _ADJUDICATION_LOCK = threading.Lock()
@@ -333,22 +392,164 @@ def install_adjudication_hook():
         sys.meta_path.insert(0, _AdjudicationHookFinder())
 
 
+class _NoRedirect(urlrequest.HTTPRedirectHandler):
+    def redirect_request(self, _req, _fp, _code, _msg, _headers, _newurl):
+        return None
+
+
+def _lmstudio_loaded_context(base_url, selected):
+    """Read the pinned native catalog and use only the selected model's loaded contexts."""
+    limit = 1024 * 1024
+    opener = urlrequest.build_opener(urlrequest.ProxyHandler({}), _NoRedirect())
+    try:
+        with opener.open(f"{base_url.rstrip('/')}/api/v1/models", timeout=10) as response:
+            payload = response.read(limit + 1)
+        if len(payload) > limit:
+            return None
+        data = json.loads(payload)
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    entries = data.get("data") or data.get("models")
+    if not isinstance(entries, list):
+        return None
+    by_catalog, by_instance = [], []
+    for entry in entries:
+        if not isinstance(entry, dict) or entry.get("type") != "llm":
+            continue
+        instances = entry.get("loaded_instances")
+        if selected in (entry.get("key"), entry.get("id")):
+            if not isinstance(instances, list):
+                return None
+            by_catalog.extend(instances)
+        if isinstance(instances, list):
+            by_instance.extend(instance for instance in instances
+                               if isinstance(instance, dict) and instance.get("id") == selected)
+    contexts = []
+    for instance in by_instance or by_catalog:
+        config = instance.get("config") if isinstance(instance, dict) else None
+        size = config.get("context_length") if isinstance(config, dict) else None
+        if type(size) is not int or size < 1:
+            return None
+        contexts.append(size)
+    return min(contexts, default=None)
+
+
 def install_native_route_guards():
     """Keep native retries on the frozen model and effort in the audited runtime."""
     from swival import agent
     if not all(callable(getattr(agent, name, None)) for name in (
-            "_list_server_models", "_ease_rejected_request")):
+            "_list_server_models", "_ease_rejected_request", "configure_context", "resolve_provider", "discover_model")):
         raise NativeAuditError("MODEL_REPLACEMENT_UNCONTROLLABLE")
     agent._list_server_models = lambda *_args, **_kwargs: []  # pylint: disable=protected-access
     agent._ease_rejected_request = lambda _kwargs: ""  # pylint: disable=protected-access
 
+    def require_loaded_context(_base_url, _model, requested_context, current_context, _verbose):
+        # Native audit must not reload a model on the operator's LM Studio server.
+        if current_context is None:
+            raise agent.AgentError("Load the selected LM Studio model before starting a native audit.")
+        if type(current_context) is not int or current_context < requested_context:
+            raise agent.AgentError("Load the requested LM Studio context before starting a native audit.")
+
+    agent.configure_context = require_loaded_context
+    resolve, discover = agent.resolve_provider, agent.discover_model
+    if getattr(resolve, "_pi_native_lmstudio", False) is True:
+        return
+    selected_model = ContextVar("native_lmstudio_model", default=None)
+
+    @functools.wraps(discover)
+    def discover_selected(base_url, verbose):
+        selected = selected_model.get()
+        if selected is None:
+            return discover(base_url, verbose)
+        context = _lmstudio_loaded_context(base_url, selected)
+        return (selected, context) if context is not None else (None, None)
+
+    @functools.wraps(resolve)
+    def resolve_selected(provider, model, *args, **kwargs):
+        if provider != "lmstudio":
+            return resolve(provider, model, *args, **kwargs)
+        token = selected_model.set(model)
+        try:
+            resolved = resolve(provider, model, *args, **kwargs)
+            if not model or resolved[3] is None:
+                raise agent.AgentError("Load the selected LM Studio model before starting a native audit.")
+            return resolved
+        finally:
+            selected_model.reset(token)
+
+    resolve_selected._pi_native_lmstudio = True  # pylint: disable=protected-access
+    agent.discover_model = discover_selected
+    agent.resolve_provider = resolve_selected
+
+
+def install_native_google_adc():
+    """Bind admitted ADC bytes and keep rejected refreshes terminal."""
+    import google.auth
+    from google.auth.exceptions import RefreshError
+    from google.oauth2 import credentials as user_credentials
+    from google.oauth2 import service_account
+    from litellm import AuthenticationError
+    from litellm.llms.vertex_ai.vertex_llm_base import VertexBase
+
+    expected = os.environ.pop("PI_SWIVAL_ADC_SHA256", "")
+    project = os.environ.get("GOOGLE_CLOUD_PROJECT")
+    try:
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        with open(os.environ["GOOGLE_APPLICATION_CREDENTIALS"], "rb",  # pylint: disable=unspecified-encoding
+                  opener=lambda filename, _flags: os.open(filename, flags)) as file:
+            if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+                raise ValueError()
+            contents = file.read(64 * 1024 + 1)
+        if not project or len(contents) > 64 * 1024 or sha256(contents).hexdigest() != expected:
+            raise ValueError()
+        info = json.loads(contents.decode("utf-8"))
+    except (OSError, KeyError, ValueError):
+        raise NativeAuditError("GEAP_ADC_CHANGED") from None
+
+    def bound_default(scopes=None, request=None, quota_project_id=None, default_scopes=None):
+        del request  # Neither admitted credential type needs I/O during loading.
+        try:
+            if info.get("type") == "authorized_user":
+                credentials = user_credentials.Credentials.from_authorized_user_info(info, scopes=scopes)
+            elif info.get("type") == "service_account":
+                credentials = service_account.Credentials.from_service_account_info(
+                    info, scopes=scopes, default_scopes=default_scopes,
+                )
+            else:
+                raise ValueError()
+            if quota_project_id is not None:
+                credentials = credentials.with_quota_project(quota_project_id)
+        except (ValueError, google.auth.exceptions.GoogleAuthError):
+            raise NativeAuditError("GEAP_ADC_INVALID") from None
+        return credentials, project
+
+    refresh = VertexBase.refresh_auth
+
+    @functools.wraps(refresh)
+    def refresh_adc(vertex, credentials):
+        try:
+            return refresh(vertex, credentials)
+        except RefreshError as exc:
+            if exc.retryable:
+                raise
+            # LiteLLM otherwise maps a rejected ADC refresh to a retryable connection error.
+            raise AuthenticationError(f"Google ADC refresh rejected: {exc}",
+                                      llm_provider="vertex_ai", model="") from None
+
+    google.auth.default = bound_default
+    VertexBase.refresh_auth = refresh_adc
+
 
 def launch(cli, cli_args):
-    """Run the pinned CLI in-process exactly as direct execution would, hook installed."""
+    """Run the pinned CLI in-process with the audit hooks installed."""
+    if "PI_SWIVAL_ADC_SHA256" in os.environ:
+        install_native_google_adc()
     install_native_route_guards()
     install_adjudication_hook()
     sys.argv = [cli, *cli_args]
-    sys.path[0] = os.path.dirname(cli)
+    sys.path.insert(0, os.path.dirname(cli))
     runpy.run_path(cli, run_name="__main__")
     return 0
 

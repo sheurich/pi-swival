@@ -158,13 +158,47 @@ export async function prepareNativeAuthStore(input: NodeJS.ProcessEnv, forbidden
 	return { directory, filename };
 }
 
+/** Admit operator ADC and bind the bytes that the worker may give to Google Auth. */
+export async function admitNativeAdc(filename: string | undefined, runDir: string, protectedRoots: string[]) {
+	try {
+		if (!filename || !path.isAbsolute(filename) || /[\x00-\x1f\x7f]/.test(filename)) throw new Error();
+		await assertTrustedRuntimePath(filename, protectedRoots);
+		const canonical = await fs.realpath(filename);
+		for (const root of [runDir, ...protectedRoots]) {
+			if (await pathIsWithin(canonical, root)) throw new Error();
+		}
+		const file = await fs.open(canonical, fsSync.constants.O_RDONLY | fsSync.constants.O_NOFOLLOW | fsSync.constants.O_NONBLOCK);
+		try {
+			const stat = await file.stat();
+			const limit = 64 * 1024;
+			if (!stat.isFile() || stat.nlink !== 1 || (stat.mode & 0o077) !== 0 ||
+				stat.uid !== process.getuid?.() || stat.size > limit) throw new Error();
+			const bytes = Buffer.alloc(limit + 1);
+			const { bytesRead } = await file.read(bytes, 0, bytes.length, 0);
+			if (bytesRead !== stat.size) throw new Error();
+			const contents = bytes.subarray(0, bytesRead);
+			const adc = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(contents));
+			const tokenUri = "https://oauth2.googleapis.com/token";
+			if (!adc || typeof adc !== "object" || Array.isArray(adc) ||
+				(adc.universe_domain !== undefined && adc.universe_domain !== "googleapis.com") ||
+				["credential_source", "source_credentials", "service_account_impersonation_url", "token_url", "trust_boundary"]
+					.some((key) => Object.hasOwn(adc, key)) ||
+				!(adc.type === "authorized_user" && (adc.token_uri === undefined || adc.token_uri === tokenUri) ||
+				  adc.type === "service_account" && adc.token_uri === tokenUri)) throw new Error();
+			const secrets = [adc.refresh_token, adc.client_secret, adc.private_key, adc.token, adc.rapt_token]
+				.filter((value): value is string => typeof value === "string" && value.length >= 4);
+			return { filename: canonical, sha256: createHash("sha256").update(contents).digest("hex"), secrets };
+		} finally { await file.close(); }
+	} catch {
+		throw new Error("Native GEAP requires a private operator ADC file outside source, Git, and artifacts, with standard Google user or service account credentials and no redirection.");
+	}
+}
+
 // --------------------------------------------------------- Git plumbing --
 
 /** Fixed Git plumbing only. No checkout, archive, source hook, filter, or lazy fetch. */
 export function gitEnvironment(): NodeJS.ProcessEnv {
-	const env = { ...process.env };
-	for (const name of Object.keys(env)) if (name.startsWith("GIT_")) delete env[name];
-	return { ...env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_NO_REPLACE_OBJECTS: "1",
+	return { LC_ALL: "C", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_NO_REPLACE_OBJECTS: "1",
 		GIT_NO_LAZY_FETCH: "1", GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", GIT_LFS_SKIP_SMUDGE: "1" };
 }
 

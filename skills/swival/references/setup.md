@@ -2,7 +2,7 @@
 
 Install Swival, point it at a provider, and verify connectivity.
 
-The tests use Swival 1.9.8, LiteLLM 1.111.1, and Python 3.13. The install and upgrade commands below are unpinned; verify versions before a native audit.
+The ordinary install and upgrade commands below are unpinned. For native audits, follow the [native audit prerequisites](#native-audit-prerequisites).
 
 Bedrock and Vertex are reached through Swival's native `bedrock` and `vertexai` providers. No proxy process or second routing configuration is required.
 
@@ -71,7 +71,7 @@ provider = "chatgpt"
 model = "<configured-chatgpt-model>"
 ```
 
-Complete interactive login with upstream Swival outside Pi before running a native audit. Device-login challenges inside delegated runs cancel without exposing auth contents, and failed routes never fall back to another model or provider.
+Complete interactive login with upstream Swival outside Pi before running a native audit. Delegated runs cancel on device-login challenges without exposing auth contents. `pi-swival` does not substitute another model or provider on failure.
 
 ### Local models
 
@@ -105,7 +105,21 @@ For ordinary Pi delegation, select non-builtin sandboxes explicitly. Use `sandbo
 
 ## Native audit prerequisites
 
-Native `/audit` accepts only ChatGPT and requires the pinned runtime. See [auditing-with-swival](../../auditing-with-swival/SKILL.md) for login, runtime compatibility, and snapshot isolation.
+Native `/audit` requires Swival `1.9.8`, LiteLLM `1.111.1`, and Python `3.13` or later. Keep the environment outside the audited repository, its Git directories, and the audit artifact directory.
+
+```bash
+native_env="$HOME/.local/share/pi-swival/native-venv"
+uv --no-config venv --python 3.13 --no-python-downloads "$native_env"
+uv --no-config pip install --python "$native_env/bin/python" 'swival==1.9.8' 'litellm==1.111.1'
+```
+
+Pi selects `swival` from its startup `PATH`. Start Pi from the repository that you want to audit, with the pinned `swival` first on `PATH`. Keep `nono` on `PATH` with the Swival profile installed.
+
+```bash
+PATH="$native_env/bin:$PATH" pi
+```
+
+See [auditing-with-swival](../../auditing-with-swival/SKILL.md) for provider credentials, endpoint limits, and snapshot isolation.
 
 ## Verify
 
